@@ -7,3 +7,5 @@ pandas==2.3.3
 torch==2.10.0
 PyYAML==6.0.3
 laspy==2.7.0
+xgboost==3.0.5
+tqdm==4.70.0

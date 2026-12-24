@@ -30,3 +30,8 @@ logs/
 *.pth
 *.npy
 *.npz
+*.pkl
+*.pickle
+*.ubj
+checkpoints*/
+logs_*/

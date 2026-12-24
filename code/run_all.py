@@ -12,8 +12,8 @@ from importlib import import_module
 
 
 TASKS = {
-    "completion": "completion_baseline.completion",
-    "localization": "localization_baseline.localization",
+    "completion": "completion_baseline.baseline_xgb_gzs",
+    "localization": "localization_baseline.baseline_knn_loc",
     "map": "map_baseline.radiomap",
     "channel_modeling": "channel_modeling.wnomp",
 }
@@ -22,7 +22,8 @@ TASKS = {
 def main(only=None):
     if only in ("map", "channel_modeling"):
         return import_module(TASKS[only]).main()
-    args=parser(__doc__, channel=only is None, radio_map=only is None).parse_args()
+    args=parser(__doc__, channel=only is None, radio_map=only is None,
+                completion=only in (None, "completion")).parse_args()
     start=time.perf_counter()
     started=datetime.now(timezone.utc).isoformat()
     data=load_data(args.data_dir)
@@ -32,11 +33,20 @@ def main(only=None):
     inputs = dict(data["input_hashes"])
     dependencies = ["numpy", "scipy", "scikit-learn"]
     channel_args = ""
+    dependencies.extend(["torch", "tqdm"])
+    completion_options = {}
+    if only in (None, "completion"):
+        dependencies.append("xgboost")
+        completion_options = {"trees": args.xgb_trees, "mode": args.mask_mode, "ratios": args.mask_ratios}
+        channel_args += f" --xgb-trees {args.xgb_trees} --mask-mode {args.mask_mode} --mask-ratios "
+        channel_args += " ".join(map(str, args.mask_ratios))
     map_options = {}
     las = None
     if only is None:
         from map_baseline.radiomap import geometry
-        dependencies.extend(["torch", "pandas", "PyYAML", "laspy"])
+        if data["frame"] != "local XYZ":
+            raise ValueError("Use a local XYZ scene for four tasks. The standalone baselines also accept geographic input.")
+        dependencies.extend(["pandas", "PyYAML", "laspy"])
         las = geometry(args)
         if las is not None:
             inputs["map_las_sha256"] = sha256(las)
@@ -52,7 +62,7 @@ def main(only=None):
             channel_args += " --before-cell-dir /path/to/round1"
         if args.after_cell_dir:
             channel_args += " --after-cell-dir /path/to/round2"
-    run_id=data["scene_id"]+"-"+content_id({"inputs":inputs,"code":hashes,"seed":args.seed,"map":map_options})[:16]
+    run_id=data["scene_id"]+"-"+content_id({"inputs":inputs,"code":hashes,"seed":args.seed,"map":map_options,"completion":completion_options})[:16]
     versions={name:importlib.metadata.version(name) for name in dependencies}
     audit={"scene_id":data["scene_id"],"mr_rows":len(data["rows"]),"unique_xyz":len(data["positions"]),"unique_xy":len(np_unique_xy(data)),"position_id_definition":"zero-based lexicographic exact XYZ",
            "raw_mr_rows":len(data["rows"])+len(data["skipped_xyz"]),
@@ -60,7 +70,7 @@ def main(only=None):
            "mr_row_id_definition":"zero-based source MR record index, excluding the header",
            "source_mr_sha256":data["source_mr_sha256"],"input_hashes":data["input_hashes"],"valid_serving_beam_counts":{},
            "observed_pci_count":len({pci for cells in data["cells"] for pci in cells}),"catalogue_pci_count":len(data["catalogue"]),
-           "coordinate_convention":"MR local XYZ used in metres; no longitude/latitude reconstruction",
+           "coordinate_convention": data["frame"],
            "point_cloud_used_by_baselines": las is not None, "mesh_used_by_baselines": False}
     from common import number
     import numpy as np
@@ -83,7 +93,7 @@ def main(only=None):
         elif task == "map":
             results[task] = run(args)
         else:
-            results[task]=run(data,args.output_dir,args.demo_dir,args.seed,run_id)
+            results[task] = run(data, args, run_id)
         results[task]["elapsed_seconds"]=time.perf_counter()-t
         print(task,results[task]["metrics"],flush=True)
     summary={"schema_version":1,"run_id":run_id,"seed":args.seed,"source_mr_sha256":data["source_mr_sha256"],

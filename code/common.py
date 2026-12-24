@@ -1,4 +1,4 @@
-"""Local-XYZ data interface. No network access; coordinates never enter fingerprints."""
+"""RadioWorld NR measurement interface and experiment exports."""
 from __future__ import annotations
 import argparse
 import csv
@@ -8,7 +8,7 @@ import math
 import json
 from pathlib import Path
 import numpy as np
-from completion_baseline.rsrp_completion_mean_baseline import _number, extract_cells
+
 
 
 def json_bytes(value, compact=False):
@@ -52,6 +52,34 @@ def content_id(value):
     return hashlib.sha256(json_bytes(value, compact=True)).hexdigest()
 
 
+def _number(value):
+    try:
+        result = float(value)
+    except (TypeError, ValueError):
+        return None
+    return result if math.isfinite(result) else None
+
+
+def extract_cells(row):
+    """Return {PCI: {beam_index: RSRP}} from all seven MR cell slots."""
+    cells = {}
+    slots = [("NR Serving PCI", "SSB Beam {} RSRP(dBm)")]
+    slots += [
+        (f"Neighbor {n} PCI", f"Neighbor {n} SSB Beam {{}} RSRP(dBm)")
+        for n in range(1, 7)
+    ]
+    for pci_column, beam_template in slots:
+        pci_value = _number(row.get(pci_column))
+        if pci_value is None or not pci_value.is_integer():
+            continue
+        beams = cells.setdefault(int(pci_value), {})
+        for beam in range(8):
+            value = _number(row.get(beam_template.format(beam)))
+            if value is not None:
+                beams.setdefault(beam, value)
+    return {pci: beams for pci, beams in cells.items() if beams}
+
+
 def number(value):
     try:
         v = float(value)
@@ -67,21 +95,28 @@ def iter_measurements(path, *, serving_only=False, skipped=None):
         fields = next(reader, [])
         if len(fields) != len(set(fields)):
             raise ValueError(f"{path}: duplicate MR column names")
-        required = set("XYZ") | {f"SSB Beam {b} RSRP(dBm)" for b in range(8)}
+        geographic = "X" not in fields and "Longitude" in fields
+        coords = ("Longitude", "Latitude", "Height") if geographic else "XYZ"
+        if geographic:
+            from pyproj import Transformer
+            projection = Transformer.from_crs(4326, 32650, always_xy=True)
+        required = set(coords) | {f"SSB Beam {b} RSRP(dBm)" for b in range(8)}
         if not serving_only:
             required.add("NR Serving PCI")
         missing = required.difference(fields)
         if missing:
             raise ValueError(f"{path}: missing MR columns {sorted(missing)}")
         selected = [(i, key) for i, key in enumerate(fields)
-                    if key in required or (not serving_only and key.startswith("Neighbor ")
+                    if key in required or key == "Serving Cell RSRP(dBm)" or (not serving_only and key.startswith("Neighbor ")
                                            and key.endswith((" PCI", " RSRP(dBm)")))]
-        axes = [fields.index(a) for a in "XYZ"]
+        axes = [fields.index(a) for a in coords]
         for row_id, values in enumerate(reader):
             if len(values) != len(fields):
                 raise ValueError(f"{path}: wrong column count in MR row {row_id}")
             xyz = tuple(_number(values[i]) for i in axes)
-            if None in xyz:
+            if geographic and None not in xyz:
+                xyz = (*projection.transform(xyz[0], xyz[1]), xyz[2])
+            if None in xyz or not all(math.isfinite(x) for x in xyz):
                 if skipped is not None:
                     skipped.append(row_id)
                 continue
@@ -128,10 +163,21 @@ def load_data(data_dir):
     catalogue, inputs = load_catalogue(data_dir)
     inputs["MR.csv"] = sha256(data_dir / "MR.csv")
     missing = {pci for sample in cells for pci in sample} - set(catalogue)
+    if missing and "Longitude" in rows[0]:
+        for pci in sorted(missing):
+            path = data_dir.parent / str(pci) / f"{pci}-ep.json"
+            if path.is_file():
+                ep = json.loads(path.read_text(encoding="utf-8-sig"))["ep"]
+                if int(ep["pci"]) != pci:
+                    raise ValueError(f"Incorrect PCI in {path}")
+                catalogue[pci] = ep
+                inputs[f"../{pci}/{path.name}"] = sha256(path)
+        missing -= catalogue.keys()
     if missing:
         raise ValueError(f"Missing supplied ep configuration for observed PCI: {sorted(missing)}")
     serving_pcis = sorted({int(v) for r in rows if (v := _number(r.get("NR Serving PCI"))) is not None})
-    return {"rows": rows, "xyz": xyz, "positions": positions, "position_ids": position_ids,
+    return {"frame": "EPSG:32650" if "Longitude" in rows[0] else "local XYZ",
+            "rows": rows, "xyz": xyz, "positions": positions, "position_ids": position_ids,
             "cells": cells, "catalogue": catalogue, "input_hashes": inputs,
             "source_mr_sha256": inputs["MR.csv"], "row_ids": row_ids, "skipped_xyz": skipped,
             "scene_id": data_dir.resolve().name,
@@ -181,7 +227,7 @@ def flattened(cells):
 def demo_header(data, task, method, run_id, split_id, metrics, seed):
     truth_policies = {
         "completion": "Coordinates are display-only. Hidden RSRP truth is evaluation-only. The observed list contains original measurements: apply the selected hidden mask before showing inputs or running inference.",
-        "localization": "Query coordinates are evaluation/display-only. Reference positions are known inputs to WKNN. Query fingerprint RSRP and supplied cell ep are inference inputs; query position truth is withheld.",
+        "localization": "Query coordinates are evaluation/display-only. Reference positions are known inputs to WKNN. Query RSRP and its validity mask are inference inputs. Query coordinates are withheld.",
     }
     return {"schema_version": 1, "task_id": task, "method": method, "run_id": run_id,
             "scene_id": data["scene_id"], "serving_pcis": data["serving_pcis"],
@@ -191,10 +237,15 @@ def demo_header(data, task, method, run_id, split_id, metrics, seed):
             "truth_policy": truth_policies[task]}
 
 
-def parser(description, *, channel=False, radio_map=False):
+def parser(description, *, channel=False, radio_map=False, completion=False):
     p = argparse.ArgumentParser(description=description)
     p.add_argument("--data-dir", type=Path, required=True,
                    help="NR scene directory containing MR.csv, ep.json and neighbor/")
+    if completion:
+        p.add_argument("--xgb-trees", type=int, default=800, help="Trees per beam regressor")
+        p.add_argument("--mask-ratios", type=float, nargs="+", default=[0.2],
+                       help="Fractions of cells or beams to mask during evaluation")
+        p.add_argument("--mask-mode", choices=["beam_random", "cell_random", "both"], default="both")
     if radio_map:
         p.add_argument("--map-iterations", type=int, default=20000,
                        help="RadSplatter optimization steps (use 5 for a smoke test)")
@@ -211,3 +262,71 @@ def parser(description, *, channel=False, radio_map=False):
     p.add_argument("--demo-dir", type=Path, default=Path("demo/data"))
     p.add_argument("--seed", type=int, default=42)
     return p
+
+
+def nr_tensors(data, *, for_completion):
+    """Pack serving and six neighbor slots in MR order, including valid PCI zero."""
+    n = len(data["rows"])
+    slots = 8 if for_completion else 9
+    values = np.zeros((n, 7, slots, 1), dtype=np.float32)
+    mask = np.zeros((n, 7, slots), dtype=bool)
+    ids = np.full((n, 7), -1, dtype=np.int64)
+    positions = np.zeros((n, 7, 2), dtype=np.float32)
+    directions = np.zeros((n, 7, slots, 3), dtype=np.float32)
+    power = np.zeros((n, 7, 2), dtype=np.float32)
+    counts = np.zeros((n, 7, 1), dtype=np.int64)
+    scenarios = np.zeros_like(counts)
+    sites = {}
+    geographic = data["frame"] == "EPSG:32650"
+    if geographic:
+        from pyproj import Transformer
+        transform = Transformer.from_crs(4326, 32650, always_xy=True)
+    for pci, ep in data["catalogue"].items():
+        if geographic:
+            lon, lat = ep.get("surveyed_longitude"), ep.get("surveyed_latitude")
+            if lon is None or lat is None:
+                lon, lat = ep["longitude"], ep["latitude"]
+            xy = transform.transform(lon, lat)
+        else:
+            xy = ep["x"], ep["y"]
+        sites[pci] = np.asarray(xy, dtype=np.float64)
+        if not np.isfinite(sites[pci]).all():
+            raise ValueError(f"Invalid site coordinates for PCI {pci}")
+    offset = 0 if for_completion else 1
+    for i, (row, cells) in enumerate(zip(data["rows"], data["cells"])):
+        serving = _number(row.get("NR Serving PCI"))
+        if serving not in sites:
+            raise ValueError(f"Missing serving configuration in MR row {data['row_ids'][i]}")
+        seen = set()
+        for j in range(7):
+            pci = _number(row.get(f"Neighbor {j} PCI" if j else "NR Serving PCI"))
+            if pci is None or pci in seen or pci not in sites:
+                continue
+            seen.add(pci)
+            ids[i, j] = int(pci)
+            positions[i, j] = sites[pci] - sites[serving]
+            # Public ep.json does not provide the GZS per-beam direction or transmit power.
+            # Keep unavailable fields zero rather than estimating them from hidden signals.
+            if not for_completion and j == 0:
+                total = _number(row.get("Serving Cell RSRP(dBm)"))
+                if total is not None and total not in (-1, 0):
+                    values[i, j, 0, 0], mask[i, j, 0] = total, True
+            for b, dbm in cells.get(pci, {}).items():
+                if dbm in (-1, 0) or (for_completion and dbm <= -140):
+                    continue
+                values[i, j, b + offset, 0] = dbm
+                mask[i, j, b + offset] = True
+    return values, mask, ids, directions, positions, power, counts, scenarios
+
+
+def run_nr(task, run):
+    """Run the public NR interface directly from a baseline script."""
+    args = parser(f"RadioWorld {task}", completion=task == "completion").parse_args()
+    data = load_data(args.data_dir)
+    identity = content_id({"source": data["input_hashes"], "seed": args.seed,
+                           "task": task, "trees": getattr(args, "xgb_trees", None),
+                           "mode": getattr(args, "mask_mode", None),
+                           "ratios": getattr(args, "mask_ratios", None)})
+    result = run(data, args, identity)
+    save_json(args.output_dir / f"summary_{task}.json", result)
+    print(json.dumps(result["metrics"], indent=2, allow_nan=False))

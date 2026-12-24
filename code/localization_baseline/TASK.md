@@ -1,6 +1,6 @@
 # RSRP Localization / 基于 RSRP 的终端定位
 
-[中文](#中文版) · [English](#english-version) · [Python](rsrp_localization_wknn_baseline.py)
+[中文](#中文版) · [English](#english-version) · [Python](baseline_knn_loc.py)
 
 # 中文版
 
@@ -42,64 +42,29 @@ $$
 
 使预测位置 $(\hat x_i,\hat y_i)$ 尽可能接近真实位置 $(x_i,y_i)$。位置应在数据集指定的统一平面坐标系中表示，单位为米；如原始标签以经纬度保存，应先按数据说明转换到该坐标系，再计算距离误差。方括号表示三维环境不是基本任务的必要输入。
 
-## 输入文件
+## 输入和运行方式
 
-将 `NR/002` 替换为实际场景路径。场景目录名和 PCI 可不同，PCI 只在各自的场景内关联。六个邻区槽位逐一读取，即使前面的槽位为空也会读取后面的测量。
-
-| 字段 | 用途 | 数据文件 |
-|---|---|---|
-| `NR Serving PCI` | 当前 MR 的服务小区标识 | `MR.csv` |
-| `SSB Beam 0--7 RSRP(dBm)` | 服务小区各 SSB 波束的 RSRP | `MR.csv` |
-| `Neighbor k PCI` | 第 $k$ 个邻区记录的 PCI | `MR.csv` |
-| `Neighbor k SSB Beam 0--7 RSRP(dBm)` | 第 $k$ 个邻区各 SSB 波束的 RSRP | `MR.csv` |
-| `X`, `Y` 或 `Longitude`, `Latitude` | 已知参考位置和留出的评测标签 | `MR.csv` |
-| `ep.pci` 及其余工参 | 主服及邻区配置 | `ep.json` 与 `neighbor/<pci>-ep.json`，或校园格式 `<pci>-ep.json` 与 `neighbors/` |
-
-脚本单独处理每个场景。局部坐标取米制 X、Y，校园经纬度转换到 EPSG:32650。查询位置仅用于分组和评测，特征中不含终端坐标、点云、RSRQ、SINR 或天线响应矩阵。
-
-## 训练、验证与测试
-
-### 数据划分
-
-研究者可根据实验目标划分训练集、验证集和测试集，但只有具有可靠位置标签的 MR 才可用于监督训练或定量评价。建议按 场景、采集轨迹、连续采集片段或空间区域进行分组划分，并保存划分清单与随机种子。
-
-路测样本通常在时间和空间上连续。若简单逐行随机划分，邻近位置或高度相似的无线观测可能同时出现在训练集和测试集，导致定位精度被高估。训练和测试之间应检查重复记录、同一轨迹近邻样本及位置标签泄漏。跨场景测试应单独报告，以反映模型向新环境迁移的能力。
-
-### 评估度量
-
-主指标建议采用**平均定位误差和定位误差 RMSE**，并分别报告两个数值。对于 $N$ 条有效测试 MR，令 $\mathbf{p}_i=(x_i,y_i)$ 为真实位置，$\hat{\mathbf{p}}_i=(\hat x_i,\hat y_i)$ 为预测位置，$d_i=\|\mathbf{p}_i-\hat{\mathbf{p}}_i\|_2$ 为二维欧氏距离。计算：
-
-$$
-\operatorname{MeanLE}=\frac{1}{N}\sum_{i=1}^{N}d_i,
-\qquad
-\operatorname{RMSE}_{\mathrm{loc}}=\sqrt{\frac{1}{N}\sum_{i=1}^{N}d_i^2}.
-$$
-
-两个指标均越低越好，单位均为米。不得直接将经纬度数值差代入上述公式；应先使用统一、明确的坐标转换。
-
-建议同时报告以下辅助指标：
-
-| 指标 | 计算方式 | 含义 |
-|---|---|---|
-| Median LE | $\operatorname{Median}(\{d_i\}_{i=1}^{N})$ | 典型样本的定位误差 |
-| P90 / P95 LE | $\operatorname{Percentile}_{90/95}(\{d_i\}_{i=1}^{N})$ | 较差样本的误差水平 |
-| Hit@$d$ | $\frac{1}{N}\sum_{i=1}^{N}\mathbb{1}(d_i\le d)$ | 定位误差不超过阈值 $d$ 的样本比例；阈值应按场景尺度明确指定 |
-
-各指标可按 场景、室内外、可见小区数量、RSRP 强弱和 `RSRP` / `RSRP + 3D` 输入设置分别统计。若存在不同空间尺度的场景，建议同时给出逐场景结果，避免样本最多的场景掩盖其他场景的误差。
-
-### 参考方法
-
-[WKNN 定位基线](rsrp_localization_wknn_baseline.py) 默认在每个场景中均匀抽取最多 200 条具备有效位置和波束观测的记录。按 20 m 空间块留出约 20% 的块作查询。工参数值在本场景配置表内标准化，方位角使用正弦和余弦，工参权重默认为 0.25。仅用参考集拟合特征词表。按欧氏距离选择至多 5 个参考指纹，对已知二维坐标做距离倒数加权，零距离时只平均完全匹配项。输出平均误差、中位数、P90 和 RMSE，单位为米。
-
-请从仓库根目录运行，先安装 `code/requirements.txt` 中的依赖。可将 `--data-dir NR/002` 换成 `--data-root NR --cell 002`，重复指定 `--cell` 可选多个场景。
+提供一个包含 `MR.csv`、`ep.json` 和 `neighbor/<pci>-ep.json` 的 NR 场景。也支持校园格式的 `Longitude, Latitude, Height`、`<pci>-ep.json` 和 `neighbors/`。经纬度投影至 EPSG:32650。公开场景读取器按 PCI 关联工参，保留编号 0。
 
 ```bash
-python code/localization_baseline/rsrp_localization_wknn_baseline.py --data-dir NR/002 --per-cell 200 --k 5 --seed 42
+python -m pip install -r code/requirements.txt
+python code/localization_baseline/baseline_knn_loc.py --data-dir NR/002 --seed 42
 ```
 
-[RadioWorld](http://radioworld.net.cn/) · [使用许可 / Data use](https://github.com/rorschaches/RadioWorld/blob/main/legal/license.md) · [引用 / Citation](https://github.com/rorschaches/RadioWorld#citation) · [问题反馈 / Issues](https://github.com/rorschaches/RadioWorld/issues)
+## 加权 k 近邻
 
----
+1. 使用有效 XYZ 和至少一个有效功率读数的记录。按随机种子 42 打乱记录，约 10% 建立参考库，其余约 90% 作为查询。划分单位是 MR，同一位置的不同记录可能分属两个集合。
+2. 公开 NR 入口沿用原脚本默认的 `rsrp` 特征。每个小区有一个整小区 RSRP 槽位和 8 个 SSB 槽位，按主服及 6 个邻区槽位排列。仅主服有整小区 RSRP 列。缺失功率以 −160 dBm 填入，并拼接有效性掩码。默认特征不包含工参、点云或终端坐标。
+3. 仅在参考库上拟合标准化器。按欧氏距离查找至多 5 个邻居，按 $1/(d+10^{-6})$ 归一化加权其已知 XY 坐标。
+4. 用二维欧氏距离评测，报告均值、中位数、P90、P67、P95 和 RMSE，单位为米。`results/localization/` 保存划分、邻居及权重、预测与指标。
+
+## 原始 GZS 格式
+
+测量 PKL 包含 `cell_data` 和 `locations`，位置标签相对于主服站点计算。可选特征为 `rsrp`、`rsrp_pos` 和 `all`。如需使用已保存的 `train_indices` 和 `test_indices`，指定 `--split_path`。更换输入或参考库后用 `--force_retrain` 重建索引。请只读取可信的 PKL 文件。
+
+```bash
+python code/localization_baseline/baseline_knn_loc.py --mr_file data/reports_loc.pkl --pci_info_file data/cell_info.json --direction_file data/direction_vectors.json --split_path data/split_loc.pkl --feature_type rsrp --n_neighbors 5
+```
 
 # English Version
 
@@ -141,59 +106,24 @@ $$
 
 so that the predicted position $(\hat x_i,\hat y_i)$ is close to the ground-truth position $(x_i,y_i)$. Positions must be represented in the dataset's specified common planar coordinate system in metres. If source labels are stored as longitude and latitude, they must first be transformed to this system before distance-based evaluation. Square brackets indicate that the 3D environment is optional.
 
-## Input files
+## Inputs and execution
 
-Replace `NR/002` with a local scene directory. Match cell IDs by PCI within each scene. All six neighbor slots are checked, including entries after an empty slot.
-
-| Field | Role | Data file |
-|---|---|---|
-| `NR Serving PCI` | Serving-cell identifier in the current MR | `MR.csv` |
-| `SSB Beam 0--7 RSRP(dBm)` | Serving-cell SSB-beam RSRP | `MR.csv` |
-| `Neighbor k PCI` | PCI of the $k$-th neighbouring-cell record | `MR.csv` |
-| `Neighbor k SSB Beam 0--7 RSRP(dBm)` | SSB-beam RSRP of the $k$-th neighbouring-cell record | `MR.csv` |
-| `X`, `Y` or `Longitude`, `Latitude` | Reference positions and held-out labels | `MR.csv` |
-| `ep.pci` and cell parameters | Serving and neighbor configurations | `ep.json` with `neighbor/<pci>-ep.json`, or `<pci>-ep.json` with `neighbors/` |
-
-The script evaluates each scene independently. Local X and Y are in metres. Campus longitude and latitude are projected to EPSG:32650. Query coordinates only determine the split and evaluation error. The fingerprint excludes UE coordinates, point clouds, antenna matrices, RSRQ and SINR.
-
-## Training, Validation, and Testing
-
-### Data Splits
-
-Researchers may split the data according to their objectives, but only MRs with reliable position labels may be used for supervised training or quantitative evaluation. Grouped splits by scenario, collection trajectory, consecutive acquisition segment, or spatial region are recommended; split manifests and random seeds should be retained.
-
-Drive-test samples are often correlated in time and space. A simple row-wise random split may place nearby locations or highly similar radio fingerprints in both training and test sets, overstating localization generalization. Check for duplicated records, near-neighbour samples from the same route, and label leakage. Report cross-scenario evaluation separately when applicable.
-
-### Evaluation Metrics
-
-The recommended primary metrics are **mean localization error and localization RMSE**, both reported separately. For $N$ valid test MRs, let $\mathbf{p}_i=(x_i,y_i)$ be the true position, $\hat{\mathbf{p}}_i=(\hat x_i,\hat y_i)$ the prediction, and $d_i=\|\mathbf{p}_i-\hat{\mathbf{p}}_i\|_2$. Compute
-
-$$
-\operatorname{MeanLE}=\frac{1}{N}\sum_{i=1}^{N}d_i,
-\qquad
-\operatorname{RMSE}_{\mathrm{loc}}=\sqrt{\frac{1}{N}\sum_{i=1}^{N}d_i^2}.
-$$
-
-Both metrics are measured in metres and lower is better. Longitude and latitude differences must not be inserted directly into these formulas; use the documented common coordinate conversion first.
-
-Recommended secondary metrics are:
-
-| Metric | Calculation | Interpretation |
-|---|---|---|
-| Median LE | $\operatorname{Median}(\{d_i\}_{i=1}^{N})$ | Typical localization error |
-| P90 / P95 LE | $\operatorname{Percentile}_{90/95}(\{d_i\}_{i=1}^{N})$ | Error on more difficult samples |
-| Hit@$d$ | $\frac{1}{N}\sum_{i=1}^{N}\mathbb{1}(d_i\le d)$ | Fraction of predictions within a stated distance threshold $d$ |
-
-Metrics may be stratified by scenario, indoor/outdoor condition, visible-cell count, RSRP range, and `RSRP` versus `RSRP + 3D` input setting. Per-scenario results should accompany any pooled result when scene sizes differ substantially.
-
-### Reference Methods
-
-The [WKNN script](rsrp_localization_wknn_baseline.py) samples up to 200 labeled fingerprints per scene. It holds out about 20% of the 20 m spatial blocks for queries. Configuration fields use scene-level scaling, sine and cosine for azimuths and a default weight of 0.25. Only reference fingerprints determine the feature vocabulary. It averages up to five reference coordinates using inverse Euclidean distances. Exact matches receive all the weight when present. The output reports mean, median, P90 and RMSE in metres.
-
-Run from the repository root after installing `code/requirements.txt`. For multiple scenes use `--data-root NR` with repeated `--cell` options.
+Supply `MR.csv`, `ep.json` and `neighbor/<pci>-ep.json`. Campus scenes with longitude, latitude, height, `<pci>-ep.json` and `neighbors/` are also supported. Geographic coordinates are projected to EPSG:32650. The shared loader matches configurations by scene-local PCI, including zero.
 
 ```bash
-python code/localization_baseline/rsrp_localization_wknn_baseline.py --data-dir NR/002 --per-cell 200 --k 5 --seed 42
+python -m pip install -r code/requirements.txt
+python code/localization_baseline/baseline_knn_loc.py --data-dir NR/002 --seed 42
 ```
 
-[RadioWorld](http://radioworld.net.cn/) · [使用许可 / Data use](https://github.com/rorschaches/RadioWorld/blob/main/legal/license.md) · [引用 / Citation](https://github.com/rorschaches/RadioWorld#citation) · [问题反馈 / Issues](https://github.com/rorschaches/RadioWorld/issues)
+## Weighted k-nearest neighbours
+
+1. Keep reports with finite XYZ and at least one measured signal. Shuffle the reports with seed 42, retaining about 10% as references and evaluating the remaining 90%. Repeated observations of a physical location can occur in both sets.
+2. The NR interface follows the original `rsrp` feature mode. It reserves one cell-wide slot and eight SSB slots for each of the seven cells. Only the serving cell has an aggregate RSRP column. Fill missing powers with −160 dBm and append the validity mask. The default fingerprint excludes cell configuration fields, point clouds and receiver coordinates.
+3. Fit the standardizer only on reference fingerprints. Find up to five nearest neighbours in Euclidean distance and average their XY coordinates using normalized weights proportional to $1/(d+10^{-6})$.
+4. Report mean, median, P90, P67, P95 and RMSE of horizontal error in metres. The `results/localization/` directory contains split IDs, neighbours, weights, predictions and metrics.
+
+## GZS inputs
+
+The native GZS interface accepts trusted pickle files with `cell_data` and `locations`. The targets are relative to the serving site. Select `rsrp`, `rsrp_pos` or `all`. Supply saved `train_indices` and `test_indices` with `--split_path` or omit it for a seeded random split. Use `--force_retrain` to rebuild a cached index after changing its training inputs. See the GZS command above.
+
+[RadioWorld](https://github.com/rorschaches/RadioWorld) · [Data use](https://github.com/rorschaches/RadioWorld/blob/main/legal/license.md)

@@ -7,8 +7,8 @@ import numpy as np
 from common import parser, load_data, save_json, content_id
 from channel_modeling.measurements import load_pair, input_hashes, GRID_M, FLOOR_DBM
 from channel_modeling.wnomp import fit_aps
-from completion_baseline import rsrp_completion_mean_baseline as mean
-from localization_baseline import rsrp_localization_wknn_baseline as wknn
+from completion_baseline import baseline_xgb_gzs as xgb
+from localization_baseline import baseline_knn_loc as wknn
 
 
 def check_close(actual,expected,atol=1e-9):
@@ -183,6 +183,119 @@ def verify_map(args, data, summary, audit):
     return len(test_ids)
 
 
+def verified_split(args, task, name):
+    out = args.output_dir / name
+    assert task["metrics"] == json.loads((out / "metrics.json").read_bytes())
+    split = json.loads((out / "split.json").read_bytes())
+    assert split.pop("split_id") == task["split_id"] == content_id(split)
+    return split
+
+
+def verify_completion(args, task, data, payload):
+    from common import nr_tensors, spatial_split
+    split = verified_split(args, task, "completion")
+    metrics = task["metrics"]
+    tensors = nr_tensors(data, for_completion=True)
+    eligible = np.flatnonzero(tensors[1].any(axis=(1, 2)))
+    a, b, _ = spatial_split(data["xyz"][eligible], seed=split["seed"])
+    train, test = eligible[a], eligible[b]
+    rows = data["row_ids"]
+    assert rows[train].tolist() == split["train_mr_row_ids"]
+    assert rows[test].tolist() == split["test_mr_row_ids"]
+    assert len(train) == metrics["train_rows"] and len(test) == metrics["test_rows"]
+    assert [s["mr_row_id"] for s in payload["samples"]] == rows[test].tolist()
+    train_blocks = set(map(tuple, np.floor(data["xyz"][train, :2] / split["block_m"])))
+    test_blocks = set(map(tuple, np.floor(data["xyz"][test, :2] / split["block_m"])))
+    assert not train_blocks.intersection(test_blocks)
+    arrays = tuple(t[test] for t in tensors)
+    values, valid, pcis = arrays[:3]
+    modes = ["cell", "beam"] if split["mask_mode"] == "both" else [split["mask_mode"].split("_")[0]]
+    assert set(metrics["scores"]) == set(modes)
+    for track in modes:
+        folder = args.output_dir / "completion" / track
+        info = json.loads((folder / "model.json").read_bytes())
+        assert info["split_id"] == task["split_id"]
+        model = xgb.XGBContextPublicImputer(max_cells=7, num_beams=8)
+        for index in info["trained_beams"]:
+            regressor = xgb.XGBRegressor(n_jobs=4)
+            regressor.load_model(folder / f"beam_{index}.ubj")
+            model.models[index] = regressor
+        for ratio in split["mask_ratios"]:
+            mask = xgb.nr_mask(valid, track + "_random", ratio, split["seed"])
+            assert not (mask & ~valid).any()
+            assert (~mask & valid).any(axis=(1, 2)).all()
+            if track == "cell":
+                assert np.array_equal(mask, valid & mask.any(axis=2, keepdims=True))
+            # Reload the trained models and change every withheld signal before inference.
+            changed = values.copy()
+            changed[mask] = 999.0
+            estimates = model.predict_batch_numpy(changed, *arrays[1:], mask)
+            records = read_csv(folder / f"predictions_{ratio}.csv")
+            score = metrics["scores"][track][str(ratio)]
+            independent_power(records, score)
+            assert score["rows"] == mask.any(axis=(1, 2)).sum()
+            assert len(records) == mask.sum()
+            hidden = [[] for _ in test]
+            for row, (j, c, n) in zip(records, np.argwhere(mask)):
+                i = test[j]
+                pci = int(pcis[j, c])
+                assert int(row["cell_pci"]) == pci and int(row["cell_slot"]) == c
+                assert int(row["mr_row_id"]) == rows[i] and int(row["beam"]) == n
+                assert int(row["position_id"]) == data["position_ids"][i]
+                truth, prediction = float(row["truth_dbm"]), float(row["prediction_dbm"])
+                assert truth == float(np.float32(data["cells"][i][pci][int(n)]))
+                assert abs(prediction - estimates[j, c, n]) < 1e-5
+                assert abs(float(row["error_db"]) - (prediction - truth)) < 1e-8
+                hidden[j].append([pci, int(n), truth, prediction])
+            if ratio == payload["displayed_mask_ratio"]:
+                assert hidden == [s[track + "_hidden"] for s in payload["samples"]]
+
+
+def verify_localization(args, task, data, payload):
+    import random
+    split = verified_split(args, task, "localization")
+    metrics = task["metrics"]
+    features, eligible = wknn.nr_features(data)
+    order = eligible.tolist()
+    random.Random(split["seed"]).shuffle(order)
+    n = max(1, int(len(order) * 0.1))
+    ref, query = np.asarray(order[:n]), np.asarray(order[n:])
+    rows = data["row_ids"]
+    assert rows[ref].tolist() == split["reference_mr_row_ids"]
+    assert rows[query].tolist() == split["query_mr_row_ids"]
+    assert not set(ref).intersection(query)
+    assert n == metrics["reference_rows"] and len(query) == metrics["queries"]
+    altered = dict(data, xyz=data["xyz"].copy(), rows=list(data["rows"]))
+    altered["xyz"][query] = 999999
+    for i in query:
+        altered["rows"][i] = dict(data["rows"][i], X="0", Y="0", Z="0", Longitude="0", Latitude="0")
+    test_features, _ = wknn.nr_features(altered)
+    np.testing.assert_array_equal(features, test_features)
+    xy = data["xyz"][:, :2]
+    origin = xy[ref].mean(axis=0)
+    predicted, neighbors, _, distances = wknn.nr_predict(test_features, xy[ref] - origin, ref, query)
+    pred = predicted.astype(np.float64) + origin
+    check_close(pred, [s["pred_xy"] for s in payload["samples"]])
+    out = args.output_dir / "localization"
+    saved = json.loads((out / "neighbors.json").read_bytes())
+    assert [r["reference_mr_row_ids"] for r in saved] == rows[ref[neighbors]].tolist()
+    assert [r["mr_row_id"] for r in saved] == rows[query].tolist()
+    check_close([r["distances"] for r in saved], distances)
+    weights = 1 / (distances.astype(float) + 1e-6)
+    weights /= weights.sum(axis=1, keepdims=True)
+    check_close([r["weights"] for r in saved], weights, 1e-6)
+    check_close((xy[ref[neighbors]] * weights[:, :, None]).sum(axis=1), pred, 1e-3)
+    records = read_csv(out / "predictions.csv")
+    assert [int(r["mr_row_id"]) for r in records] == rows[query].tolist()
+    check_close([[float(r["prediction_x_m"]), float(r["prediction_y_m"])] for r in records], pred)
+    check_close([[float(r["truth_x_m"]), float(r["truth_y_m"])] for r in records], xy[query])
+    errors = np.hypot(*(pred - xy[query]).T)
+    check_close([float(r["error_m"]) for r in records], errors)
+    check_close([errors.mean(), np.sqrt(np.mean(errors**2))], [metrics["mean_le_m"], metrics["rmse_le_m"]])
+    check_close(np.percentile(errors, [50, 67, 90, 95]),
+                [metrics[k + "_le_m"] for k in ("median", "p67", "p90", "p95")])
+
+
 def main():
     if not __debug__:
         raise RuntimeError("Run verification without Python optimization flags")
@@ -207,87 +320,14 @@ def main():
         assert demo[task]["run_id"]==summary["run_id"]
         assert demo[task]["evaluation_only"] is True
         check_close(demo[task]["positions"],data["positions"])
-    c=demo["completion"]
-    assert len(c["samples"])==len(data["rows"])
-    for track in ("beam","cell"):
-        records=read_csv(args.output_dir/"completion"/f"{track}_predictions.csv")
-        independent_power(records,c["metrics"][track])
-    for index,sample in enumerate(c["samples"]):
-        observed={(c,b):v for c,b,v in sample["observed"]}
-        assert sample["mr_row_id"]==int(data["row_ids"][index])
-        assert sample["position_id"]==int(data["position_ids"][index])
-        assert observed=={(pci,b):v for pci,beams in data["cells"][index].items() for b,v in beams.items()}
-        bh=sample["beam_hidden"]
-        if bh:
-            cell,beam,truth,pred=bh[0]
-            assert (cell,beam) in observed
-            visible=[v for (c,b),v in observed.items() if c==cell and b!=beam]
-            check_close(sum(visible)/len(visible),pred)
-            check_close(observed[(cell,beam)],truth)
-        ch=sample["cell_hidden"]
-        if ch:
-            cell=ch[0][0]
-            visible=[v for (c,b),v in observed.items() if c!=cell]
-            for pci,b,truth,pred in ch:
-                assert pci==cell
-                check_close(sum(visible)/len(visible),pred)
-                check_close(observed[(pci,b)],truth)
-    loc=demo["localization"]
-    loc_split=json.loads((args.output_dir/"localization"/"split.json").read_text())
-    config_features=wknn.build_config_features(data["catalogue"])
-    # Keep the recorded split fixed, then alter only withheld query position labels.
-    # Configuration coordinates remain unchanged: they describe cells, not query UEs.
-    perturbed_query_features=[]
-    original_query_features=[]
-    def indices_for(source_ids):
-        indices = np.searchsorted(data["row_ids"],source_ids)
-        assert np.array_equal(data["row_ids"][indices],source_ids)
-        return indices
-
-    assert [s["mr_row_id"] for s in loc["samples"]] == loc_split["query_mr_row_ids"]
-    for index in indices_for(loc_split["query_mr_row_ids"]):
-        row=data["rows"][index]
-        changed=dict(row)
-        for key,value in {"X":"987654321","Y":"-987654321","Z":"123456789",
-                          "Longitude":"-123.5","Latitude":"80.25","Height":"8888"}.items():
-            changed[key]=value
-        before=wknn.fingerprint_features(row,config_features,ep_weight=.25)
-        after=wknn.fingerprint_features(changed,config_features,ep_weight=.25)
-        assert before==after
-        assert mean.extract_cells(row)==mean.extract_cells(changed)
-        original_query_features.append(before);perturbed_query_features.append(after)
-    from sklearn.feature_extraction import DictVectorizer
-    from localization_baseline.localization import predict
-    reference_ids=indices_for(loc_split["reference_mr_row_ids"])
-    vec=DictVectorizer(sparse=True)
-    ref_vectors=vec.fit_transform(wknn.fingerprint_features(data["rows"][i],config_features,.25) for i in reference_ids)
-    original_vectors=vec.transform(original_query_features)
-    perturbed_vectors=vec.transform(perturbed_query_features)
-    assert (original_vectors != perturbed_vectors).nnz==0
-    predicted_after,_,_,_=predict(ref_vectors,data["xyz"][reference_ids,:2],perturbed_vectors,k=5)
-    check_close(predicted_after,[s["pred_xy"] for s in loc["samples"]])
-    records=read_csv(args.output_dir/"localization"/"predictions.csv")
-    errors=np.array([math.hypot(float(r["prediction_x_m"])-float(r["truth_x_m"]),float(r["prediction_y_m"])-float(r["truth_y_m"])) for r in records])
-    check_close(errors.mean(),loc["metrics"]["mean_le_m"])
-    check_close(np.sqrt(np.mean(errors**2)),loc["metrics"]["rmse_le_m"])
-    check_close(np.percentile(errors,[50,90]),[loc["metrics"]["median_le_m"],loc["metrics"]["p90_le_m"]])
-    positions=np.array(loc["positions"])
-    refids=set(loc["reference_position_ids"])
-    for sample in loc["samples"]:
-        assert sample["position_id"] not in refids
-        assert set(sample["reference_position_ids"]).issubset(refids)
-        w=np.array(sample["weights"])
-        check_close(w.sum(),1.)
-        check_close(w@positions[sample["reference_position_ids"],:2],sample["pred_xy"])
-        check_close(positions[sample["position_id"],:2],sample["truth_xy"])
-    def blocks(ids):
-        return set(map(tuple, np.floor(positions[ids, :2] / 20)))
-    assert not blocks(loc_split["reference_position_ids"]) & blocks(loc_split["query_position_ids"])
+    c, loc = demo["completion"], demo["localization"]
+    verify_completion(args, summary["tasks"]["completion"], data, c)
+    verify_localization(args, summary["tasks"]["localization"], data, loc)
     map_count = verify_map(args, data, summary, audit["map"])
     report={"passed":True,"run_id":summary["run_id"],"checks":["compressed payload equivalence","source hashes and common stable position IDs",
-            "independent saved-prediction metric recomputation","all completion targets originally measured and predictions use only visible RSRP",
-            "WKNN predictions equal weighted reference coordinates","localization and map test/reference block separation",
-            f"query-position-label perturbation leaves completion inputs, WKNN features and all {len(loc['samples'])} location predictions unchanged",
+            "independent saved-prediction metric recomputation","XGBoost masks, spatial split and saved models with hidden signals perturbed",
+            "10% reference rows and independent inverse-distance coordinate aggregation",
+            "query label changes leave localization fingerprints and predictions unchanged",
             "RadSplatter validation checkpoint and disjoint train, validation and test blocks",
             "finite dBm means rebuilt from raw MR and checkpoint predictions matched to all measured test pairs",
             "nonnegative sparse APS refitted from Round 1 only",

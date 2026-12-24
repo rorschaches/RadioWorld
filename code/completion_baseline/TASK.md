@@ -1,6 +1,6 @@
 # RSRP Completion / 信号补全
 
-[中文](#中文版) · [English](#english-version) · [Python](rsrp_completion_mean_baseline.py)
+[中文](#中文版) · [English](#english-version) · [Python](baseline_xgb_gzs.py)
 
 # 中文版
 
@@ -44,68 +44,32 @@ $$
 
 使预测值 $\hat r_i(c,b)$ 尽可能接近对应的实测 RSRP。其中，下标 $i$ 仅表示 MR 样本；圆括号中的 $(c,b)$ 表示“小区 $c$ 的波束 $b$”。$\mathcal{E}_i$ 表示数据集允许使用的可选环境信息，例如与场景对应的三维点云；方括号表示该信息不是完成基本任务的必要条件。
 
-## 输入文件
+## 输入和运行方式
 
-将 `NR/002` 替换为实际场景路径。场景目录名和 PCI 可不同，PCI 只在各自的场景内关联。六个邻区槽位逐一读取，即使前面的槽位为空也会读取后面的测量。
-
-| 字段 | 含义 | 数据文件 |
-|---|---|---|
-| `NR Serving PCI` | 当前 MR 的服务小区 PCI | `MR.csv` |
-| `SSB Beam 0--7 RSRP(dBm)` | 服务小区各 SSB 波束的 RSRP | `MR.csv` |
-| `Neighbor k PCI` | 第 $k$ 个邻区记录对应的 PCI | `MR.csv` |
-| `Neighbor k SSB Beam 0--7 RSRP(dBm)` | 第 $k$ 个邻区各 SSB 波束的 RSRP | `MR.csv` |
-
-均值法只读取 `MR.csv`，不需要工参、点云或位置标签。缺少坐标但具有有效 RSRP 的记录仍可用于此独立脚本。仓库的四任务联跑脚本会先剔除缺少完整 XYZ 的记录，样本数可能不同。
-
-## 训练、验证与测试
-
-### 数据划分
-
-研究者可根据实验目标划分训练集、验证集和测试集，并从具有有效实测 RSRP 的波束中构造补全目标。建议固定随机种子并保存掩码清单，以保证实验可重复。
-
-路测数据中可能存在连续采集、相同位置重复测量或无线观测高度相似的样本。若简单地逐行随机划分，这些相近样本可能同时进入训练集和测试集，从而高估模型的泛化能力。因此，建议按场景、采集轨迹或连续数据片段进行分组划分，并确保同一条原始 MR 及其不同掩码版本只出现在一个数据子集中。波束级补全和小区级补全应分别构造掩码，原始数据中没有有效测量值的波束不应作为定量评测目标。
-
-### 评估度量
-
-主指标建议采用**平均 MAE 和 RMSE**，并分别报告两个数值。对 $N$ 个有效目标波束，令 $y_i$ 为第 $i$ 个目标波束的实测 RSRP，$\hat y_i$ 为其预测值，$e_i=y_i-\hat y_i$ 为预测误差。计算：
-
-$$
-\operatorname{MAE}=
-\frac{1}{N}\sum_{i=1}^{N}|e_i|,
-\qquad
-\operatorname{RMSE}=
-\sqrt{\frac{1}{N}\sum_{i=1}^{N}e_i^2}.
-$$
-
-两个主指标均越低越好，单位均为 dB。波束级补全和小区级补全应分别计算上述指标。
-
-建议可考虑以下辅助指标，均基于同一组有效目标波束和上述误差 $e_i$ 计算。
-
-| 指标 | 计算方式 | 含义 |
-|---|---|---|
-| MSE | $\frac{1}{N}\sum_{i=1}^{N}e_i^2$ | 平方误差的平均值，单位为 dB² |
-| Bias | $\frac{1}{N}\sum_{i=1}^{N}e_i$ | 有符号平均误差；正值表示整体预测偏低，负值表示整体预测偏高 |
-| Hit@$d$ | $\frac{1}{N}\sum_{i=1}^{N}\mathbb{1}(\|e_i\|\le d)$，其中 $d\in\{3,5,8\}$ dB | 绝对误差不超过指定阈值的预测比例 |
-| P90 / P95 AE | $\operatorname{Percentile}_{90/95}(\{\|e_i\|\}_{i=1}^{N})$ | 绝对误差的高分位数，用于观察较差预测的误差水平 |
-
-各指标还可按照掩码比例、可见波束数量、可见小区数量或场景分别统计，以分析模型在不同缺失条件下的表现。
-
-### 参考方法
-
-提供一个无需训练的[均值补全基线](./rsrp_completion_mean_baseline.py)，直接读取当前数据包的 `NR/<scene>/MR.csv`。每条 MR 分别从主服小区和 `Neighbor 1`～`Neighbor 6` 的波束级 RSRP 中提取有效测量值，并通过对应的 PCI 识别小区；空值不参与均值计算，也不作为评测真值。两项子任务独立构造掩码：
-
-- **波束级补全**：在至少有两个有效波束的小区中，随机隐藏一个已测波束，用该小区其余可见波束的 RSRP 算术均值预测它。
-- **小区级补全**：在至少有两个可见小区的 MR 中，随机选取一个目标小区，隐藏它全部已测波束；用其余小区所有可见波束的 RSRP 算术均值预测目标小区的每个波束。
-
-从仓库根目录运行。只需 Python 标准库。可将 `--data-dir NR/002` 换成 `--data-root NR --cell 002`，重复指定 `--cell` 可选多个场景。
+公开 NR 场景需要 `MR.csv`、主服工参 `ep.json` 和邻区工参 `neighbor/<pci>-ep.json`。也支持包含经纬度、高度、`<pci>-ep.json` 和 `neighbors/` 的校园数据。经纬度投影到 EPSG:32650。按场景内的 PCI 关联工参，保留 PCI 0。命令中的路径相对于工作目录。
 
 ```bash
-python code/completion_baseline/rsrp_completion_mean_baseline.py --data-dir NR/002 --seed 42
+python -m pip install -r code/requirements.txt
+python code/completion_baseline/baseline_xgb_gzs.py --data-dir NR/002 --xgb-trees 10
+python code/completion_baseline/baseline_xgb_gzs.py --data-dir NR/002 --mask-mode cell_random --mask-ratios 0.2 0.3 0.4 0.5 0.6 0.7 0.8
 ```
 
-[RadioWorld](http://radioworld.net.cn/) · [使用许可 / Data use](https://github.com/rorschaches/RadioWorld/blob/main/legal/license.md) · [引用 / Citation](https://github.com/rorschaches/RadioWorld#citation) · [问题反馈 / Issues](https://github.com/rorschaches/RadioWorld/issues)
+## XGBoost 方法和评测
 
----
+1. 每条记录最多含 1 个主服和 6 个邻区，各有 8 个 SSB 波束槽位。排除非有限值、−1、0 和不高于 −140 dBm 的读数。使用有效 XYZ 进行空间划分。终端坐标不进入回归特征。
+2. 同一个 20 m × 20 m 平面块内的记录只进入一个集合。随机留出约 20% 的块测试，剩余块用于训练。各块内记录数可能差异较大。论文使用校园多小区实验，单场景样例采用独立划分。
+3. `beam_random` 随机遮蔽实测波束，`cell_random` 遮蔽选中小区的全部有效波束。`both` 分别训练两组模型。训练遮蔽率为 20%，每条样本重复采样两次。遮蔽数量向下取整，在条件允许时至少遮蔽一个目标，并保留至少一个可观测项。
+4. 按波束索引拟合 XGBoost 回归器，默认每个模型 800 棵树、最大深度 6、学习率 0.03。输入包含目标槽位、可见信号、有效掩码、逐小区统计量与相对站址。公开工参缺少的逐波束方向、功率和场景属性以零留空。
+5. 仅对测试集内被遮蔽的实测波束计算 MAE 和 RMSE，单位为 dB。每个有效目标等权。偏差取预测值减实测值。查看 `results/completion/metrics.json` 和各子目录中的 `predictions_*.csv`、`beam_*.ubj`。
+
+## 原始 GZS 格式
+
+测量 PKL 提供 `cell_data`。每个小区依次为小区编号、整小区 RSRP 和波束读数。模型默认使用整小区槽位和最多 7 个波束槽位。划分 PKL 提供互不相交的 `train_indices` 和 `test_indices`。训练时从训练记录中另取约 10% 作为验证集，按验证 MAE 选模型。测试时使用同一配置和 `--phase test`。只读取可信的 PKL 文件。
+
+```bash
+python code/completion_baseline/baseline_xgb_gzs.py --mr_file data/reports.pkl --pci_info_file data/cell_info.json --direction_file data/direction_vectors.json --split_path data/split.pkl --phase train --mask_mode cell_random
+python code/completion_baseline/baseline_xgb_gzs.py --mr_file data/reports.pkl --pci_info_file data/cell_info.json --direction_file data/direction_vectors.json --split_path data/split.pkl --phase test --mask_mode cell_random
+```
 
 # English Version
 
@@ -147,63 +111,26 @@ $$
 
 so that the prediction $\hat r_i(c,b)$ is as close as possible to the corresponding measured RSRP. The subscript $i$ identifies only the MR sample, while $(c,b)$ identifies beam $b$ of cell $c$; this prevents cell and beam indices from being conflated with the sample index. $\mathcal{E}_i$ represents optional environment information permitted by the dataset, such as the 3D point cloud corresponding to the scene; square brackets indicate that this information is not required for the basic task.
 
-## Input files
+## Inputs and execution
 
-Replace `NR/002` with a local scene directory. Match cell IDs by PCI within each scene. All six neighbor slots are checked, including entries after an empty slot.
-
-| Field | Description | Data file |
-|---|---|---|
-| `NR Serving PCI` | PCI of the serving cell in the current MR | `MR.csv` |
-| `SSB Beam 0--7 RSRP(dBm)` | RSRP of each SSB beam in the serving cell | `MR.csv` |
-| `Neighbor k PCI` | PCI of the $k$-th neighbouring-cell record | `MR.csv` |
-| `Neighbor k SSB Beam 0--7 RSRP(dBm)` | RSRP of each SSB beam in the $k$-th neighbouring-cell record | `MR.csv` |
-
-The standalone mean estimator reads only `MR.csv` and can use measured powers without coordinates. The joint four-task runner excludes records without finite XYZ, so its sample counts can differ.
-
-## Training, Validation, and Testing
-
-### Data Splits
-
-Researchers may split the data into training, validation, and test sets according to their experimental objectives, and construct completion targets from beams with valid measured RSRP. Fixed random seeds and saved mask manifests are recommended to ensure reproducibility.
-
-Drive-test data may contain consecutive samples, repeated measurements at the same location, or highly similar radio observations. A simple row-wise random split can place such similar samples in both training and test sets and overestimate generalisation. Grouped splits by scenario, collection trajectory, or consecutive data segment are therefore recommended. The same original MR and its differently masked versions must appear in only one data subset. Beam-level and cell-level masks should be constructed separately, and beams without valid measurements in the raw data must not be used as quantitative evaluation targets.
-
-### Evaluation Metrics
-
-The recommended primary metrics are **MAE and RMSE**, both of which must be reported. For $N$ valid target beams, let $y_i$ be the measured RSRP of target beam $i$, $\hat y_i$ its prediction, and $e_i=y_i-\hat y_i$ the prediction error. Compute:
-
-$$
-\operatorname{MAE}=
-\frac{1}{N}\sum_{i=1}^{N}|e_i|,
-\qquad
-\operatorname{RMSE}=
-\sqrt{\frac{1}{N}\sum_{i=1}^{N}e_i^2}.
-$$
-
-Lower values are better for both primary metrics, which are measured in dB. Beam-level and cell-level completion must be evaluated separately.
-
-The following secondary metrics may also be considered; all are computed over the same valid target beams and errors $e_i$.
-
-| Metric | Calculation | Interpretation |
-|---|---|---|
-| MSE | $\frac{1}{N}\sum_{i=1}^{N}e_i^2$ | Mean squared error, measured in dB² |
-| Bias | $\frac{1}{N}\sum_{i=1}^{N}e_i$ | Signed mean error; positive values indicate overall underprediction and negative values indicate overall overprediction |
-| Hit@$d$ | $\frac{1}{N}\sum_{i=1}^{N}\mathbb{1}(\|e_i\|\le d)$, where $d\in\{3,5,8\}$ dB | Proportion of predictions whose absolute error does not exceed the stated threshold |
-| P90 / P95 AE | $\operatorname{Percentile}_{90/95}(\{\|e_i\|\}_{i=1}^{N})$ | High percentiles of absolute error, used to characterise poorer predictions |
-
-Metrics may additionally be reported by mask ratio, number of visible beams, number of visible cells, or scenario to analyse performance under different missing-data conditions.
-
-### Reference Methods
-
-A no-training [mean-imputation baseline](./rsrp_completion_mean_baseline.py) reads the current package's `NR/<scene>/MR.csv` files. For each MR row, it extracts valid beam-level RSRP measurements from the serving cell and `Neighbor 1`–`Neighbor 6`, identifying cells by their PCI. Original blank fields are neither used in the mean nor treated as ground truth. Masks are generated independently for the two subtasks:
-
-- **Beam-level completion:** Select a cell with at least two measured beams, hide one randomly selected measured beam, and predict it with the arithmetic mean of the cell's remaining visible beam RSRP values.
-- **Cell-level completion:** Select one target cell in a row containing at least two measured cells, hide all of its measured beams, and predict each target beam with the arithmetic mean of all visible beam RSRP values from the other cells.
-
-Run from the repository root. Only the Python standard library is required. For multiple scenes use `--data-root NR` with repeated `--cell` options.
+Supply `MR.csv`, `ep.json` and `neighbor/<pci>-ep.json` for a public scene. Campus scenes can use longitude, latitude, height, `<pci>-ep.json` and `neighbors/`. The script projects geographic coordinates to EPSG:32650 and matches configurations by scene-local PCI, including zero.
 
 ```bash
-python code/completion_baseline/rsrp_completion_mean_baseline.py --data-dir NR/002 --seed 42
+python -m pip install -r code/requirements.txt
+python code/completion_baseline/baseline_xgb_gzs.py --data-dir NR/002 --xgb-trees 10
+python code/completion_baseline/baseline_xgb_gzs.py --data-dir NR/002 --mask-mode cell_random --mask-ratios 0.2 0.3 0.4 0.5 0.6 0.7 0.8
 ```
 
-[RadioWorld](http://radioworld.net.cn/) · [使用许可 / Data use](https://github.com/rorschaches/RadioWorld/blob/main/legal/license.md) · [引用 / Citation](https://github.com/rorschaches/RadioWorld#citation) · [问题反馈 / Issues](https://github.com/rorschaches/RadioWorld/issues)
+## XGBoost and evaluation
+
+1. Each report has up to seven cells with eight SSB slots per cell. Exclude non-finite values, −1, 0 and readings at or below −140 dBm. Use finite receiver coordinates for splitting only.
+2. Hold out approximately 20% of occupied 20 m XY blocks for testing. Report counts depend on block occupancy. The paper evaluates multiple campus cells and uses a separate split.
+3. Use `beam_random` for measured beam entries or `cell_random` for all measured beams in selected cells. The default `both` trains a separate set for each task. Generate two training masks per report at 20%. Round counts down, hiding at least one unit whenever possible while leaving one visible.
+4. Fit one XGBoost regressor per beam index with 800 trees, depth 6 and learning rate 0.03 by default. Features include target slots, visible powers, masks, per-cell statistics and relative site positions. Unavailable direction, transmit power and scenario metadata use zero placeholders.
+5. Compute MAE and RMSE in dB across all hidden measured beam targets. Bias equals prediction minus measurement. See `results/completion/metrics.json`, `predictions_*.csv` and `beam_*.ubj`.
+
+## GZS inputs
+
+The original GZS interface takes a trusted pickle with `cell_data`. Each cell stores an ID, cell-wide RSRP and beam powers. By default the native format uses the cell-wide slot and up to seven beam slots. Provide disjoint `train_indices` and `test_indices` in the split file. Training holds back about 10% of development rows for checkpoint selection by validation MAE. Use the GZS commands above with identical options for training and testing.
+
+[RadioWorld](https://github.com/rorschaches/RadioWorld) · [Data use](https://github.com/rorschaches/RadioWorld/blob/main/legal/license.md)
