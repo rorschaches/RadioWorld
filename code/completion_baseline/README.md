@@ -18,13 +18,11 @@ python code/completion_baseline/completion.py --data-dir NR/002 --output-dir exa
 
 分别评估波束级和小区级补全。波束级隐藏目标小区中的一个有效波束，并用该小区其余可见波束的 dBm 算术均值预测。小区级隐藏一个目标小区的全部有效波束，并用其他小区全部可见波束的 dBm 均值预测每个目标。该方法无需训练。
 
-固定种子 42 用于复现示例掩码。这只是本示例的设置，不是任务对所有实验的统一要求。原始空值不参与评分。同一条 MR 的两类掩码独立生成。此处对全部满足条件的记录计算结果，不将其解释为训练模型的独立测试表现。
+随机种子 42 用于复现掩码。两类掩码独立生成，原始空值不参与评分。波束级评测要求记录中至少有一个小区包含两个有效波束，小区级评测要求至少有两个小区包含有效观测。
 
-### 输出与网页示例
+### 输出与指标
 
-`example_results/completion/` 保存逐目标预测、掩码和评测指标，包括平均绝对误差（Mean Absolute Error，MAE）与均方根误差（Root Mean Squared Error，RMSE）。`example_demo/` 保存用于交互展示的 JavaScript 对象表示法（JavaScript Object Notation，JSON）数据及其 gzip 压缩版本。网页直接显示随附的预计算结果，无需在浏览器中训练。
-
-波束级和小区级补全分别统计 MAE 与 RMSE，单位为 dB。网页直接对照所选小区的预测与实测真值，可切换补全类型、记录和小区。小区选择仅改变展示内容，预测仍使用符合任务设置的全部可见观测。
+`example_results/completion/` 保存掩码、逐目标预测和评测指标。波束级和小区级分别统计平均绝对误差（MAE）与均方根误差（RMSE），单位为 dB。`example_demo/` 保存逐条记录的 JSON 文件及其 gzip 压缩副本。
 
 ## English
 
@@ -40,8 +38,10 @@ python code/completion_baseline/completion.py --data-dir NR/002 --output-dir exa
 
 ### Evaluation
 
-The beam track hides one valid beam and uses the mean dBm value of the remaining visible beams in that cell. The cell track hides every valid beam in one target cell and uses the mean of all visible beam values from the other cells. No training is required. Seed 42 reproduces the example masks. It is not a universal task requirement. Native missing values are excluded from evaluation.
+The beam track selects a cell with at least two observed beams, hides one beam and averages the remaining dBm values in that cell. The cell track requires observations from at least two cells. It hides one cell and predicts each of its measured beams using the mean dBm value across all visible beams in the other cells.
+
+The two tracks generate masks independently. Seed 42 reproduces the example masks. The method requires no training and scores only originally observed values.
 
 For each track, report the mean absolute error (MAE) and root mean squared error (RMSE) in dB over eligible measurements. Per-target predictions, masks and metrics are saved under `example_results/completion/`.
 
-The viewer displays precomputed predictions alongside measured ground truth for the selected cell, with controls for the completion setting, record, and cell. Cell selection changes only the view, while predictions continue to use all visible observations permitted by the task setting.
+The script also writes per-record data to `example_demo/completion.json` and a gzip-compressed copy.

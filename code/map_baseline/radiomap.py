@@ -63,7 +63,7 @@ def run(data, output_dir, demo_dir, seed, run_id):
              [[int(pid),*row] for pid,row in zip(dev,dev_y)])
     method="Spatial IDW: k=8, inverse-square 3D distance, dBm averaging"
     return {"task_id":"map","method":method,"split_id":split_id,"metrics":metrics,
-            "original_difference":"Fixed IDW8 CPU baseline. The paper uses RadSplatter."}
+            "original_difference":"This example uses IDW with up to eight neighbours. The paper evaluates RadSplatter."}
 
 
 if __name__ == "__main__":

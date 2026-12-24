@@ -16,13 +16,13 @@ python code/map_baseline/radiomap.py --data-dir NR/002 --output-dir example_resu
 
 ### 评测方法
 
-采用反距离加权插值（Inverse Distance Weighting，IDW）。同一 XYZ 位置的重复波束测量先从 dBm 转为线性功率，求均值后转回 dBm。地图评测只保留每个有效主服波束都至少有一次观测的位置。以三维空间中最近的 8 个参考位置为邻域，使用距离平方反比作为权重，在 dBm 域计算各波束预测。
+本示例采用反距离加权插值（IDW）。对每个波束，将同一 XYZ 位置的重复测量从 dBm 转为线性功率，求均值后转回 dBm。只保留对场景内每个有效主服波束都有观测的位置。
 
-示例按 20 m 的 XY 空间块留出 20% 的块作为测试集，种子为 42。IDW 的近邻数和距离权重在本场景评测前固定，没有使用本场景进行方法选择或参数搜索。测试 RSRP 不参与预测。平均绝对误差（Mean Absolute Error，MAE）在预测完成后计算。
+按 20 m × 20 m 的 XY 空间块划分数据，使用种子 42 留出约 20% 的块作为测试集。对每个查询位置，选取三维空间中最近的 8 个参考位置，参考位置不足 8 个时全部使用。按距离平方的倒数加权，在 dBm 域逐波束预测。测试位置的实测 RSRP 仅用于评分。
 
 ### 输出与指标
 
-`example_results/map/` 保存固定方法记录、参考位置、查询预测、划分和指标。按有效位置与波束组合计算 MAE 和均方根误差（RMSE），单位为 dB。
+`example_results/map/` 保存参考位置编号及波束功率、查询预测、数据划分、固定参数和评测指标。按有效位置与波束组合计算平均绝对误差（MAE）和均方根误差（RMSE），单位为 dB。
 
 ## English
 
@@ -38,8 +38,8 @@ python code/map_baseline/radiomap.py --data-dir NR/002 --output-dir example_resu
 
 ### Evaluation
 
-Inverse-distance weighting (IDW) averages repeated measurements at identical XYZ positions in linear power before converting them back to dBm. For each query, it selects eight nearest reference positions in three dimensions and uses inverse-square-distance weights to average their dBm labels beam by beam.
+For each beam, average repeated measurements at identical XYZ positions in linear power and convert the result back to dBm. Keep positions with at least one reading for every serving beam observed in the scene.
 
-A 20 m XY block split holds out 20% of blocks with seed 42. IDW and its parameters are fixed before evaluating this scene. No method selection or parameter search uses this scene. The mean absolute error (MAE) is calculated after prediction. Keep positions with at least one observation for each active serving beam. Use the held-out RSRP values only for scoring.
+Use seed 42 to hold out about 20% of the 20 m × 20 m XY blocks. For each query, inverse distance weighting (IDW) selects the eight nearest reference positions in three dimensions, or all positions if fewer are available. It averages each beam's dBm values using inverse-square-distance weights. Held-out RSRP values enter only the scoring step.
 
 Report MAE and root mean squared error (RMSE) in dB across eligible position–beam pairs. Saved outputs under `example_results/map/` include the fixed-method record, reference data, predictions, splits and metrics.

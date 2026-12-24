@@ -6,11 +6,13 @@
 
 ## 中文
 
-天线改变朝向或波束码本后，同一位置接收到的信号会怎样变化？本任务先根据第一轮多波束 RSRP 和天线响应，估计每个小区在各位置的角功率谱（APS）。再用调整后的天线响应预测第二轮 RSRP。论文比较了 WNOMP 和 RF-LSCM，本目录提供可在 CPU 上运行的 WNOMP 基线。每次运行处理一个主服小区，无需点云。
+天线朝向或波束码本改变后，同一位置接收到的信号会怎样变化？本任务根据第一轮多波束 RSRP 和天线响应，估计各位置的角功率谱（APS），再用调整后的天线响应预测第二轮 RSRP。
+
+论文比较了加权非负正交匹配追踪（WNOMP）和 RF-LSCM。受 RF-LSCM 项目的开源限制，**本仓库目前仅公开信道建模任务的 WNOMP 相关代码**。
 
 ### 运行
 
-在仓库根目录安装依赖后运行。单轮数据可以生成 APS。
+按[快速开始](../../README.md#quick-start)安装依赖后，在仓库根目录运行。每次处理一个主服小区，无需点云。使用单轮数据即可估计 APS。
 
 ```bash
 python code/channel_modeling/wnomp.py --data-dir NR/002
@@ -29,9 +31,9 @@ python code/channel_modeling/wnomp.py --before-cell-dir NR/551 --after-cell-dir 
 - 局部坐标数据使用米制 `X, Y, Z`。两轮评测要求共用坐标原点、小区编号和天线位置，配置字段为 `ep.pci`、`x, y, z`、`azimuth_deg`、`downtilt_deg`。
 - 校园两轮数据使用 `Longitude, Latitude`，投影至 EPSG:32650。核对两轮 PCI、`cell_id` 与实勘站址。配置读取 `surveyed_longitude`、`surveyed_latitude`、`surveyed_antenna_height_m`、`surveyed_azimuth_deg` 和 `surveyed_downtilt_deg`。
 
-在每个 10 m × 10 m 栅格内，各波束的有效功率在线性域分别取均值。跳过空值、非有限值和低于 −140 dBm 的读数。加权非负正交匹配追踪（WNOMP）仅用第一轮观测拟合稀疏非负 APS。每个栅格选取的角度单元数不超过该栅格的有效波束数。
+在每个 10 m × 10 m 栅格内，各波束的有效功率在线性域分别取均值。跳过空值、非有限值和低于 −140 dBm 的读数。WNOMP 仅用第一轮观测拟合稀疏非负 APS。每个栅格选取的角度单元数不超过该栅格的有效波束数。
 
-固定 APS 后，按两轮方位角和下倾角调整第二轮天线矩阵，在两轮重合栅格的有效波束上计算 RSRP 的平均绝对误差（MAE）和均方根误差（RMSE），单位为 dB。由于没有实测 APS 标签，这些指标间接评估模型对天线调整的预测能力。
+固定 APS 后，将两轮方位角和下倾角分别按 5° 和 2° 取最近的角度格点，按索引差循环平移第二轮天线矩阵。仅在两轮重合栅格上，用第二轮有效波束读数计算 RSRP 的平均绝对误差（MAE）和均方根误差（RMSE），单位为 dB。数据集没有实测 APS 标签，因此用天线调整后的 RSRP 预测误差间接评价 APS。
 
 ### 结果
 
@@ -44,14 +46,21 @@ python code/channel_modeling/wnomp.py --before-cell-dir NR/551 --after-cell-dir 
 
 ## English
 
-How does a change in antenna orientation or codebook affect received power at a given location? Estimate the angular power spectrum (APS) for each cell and location from Round 1 beam powers. Apply the new antenna response to the estimated APS to predict Round 2 RSRP. The paper compares WNOMP and RF-LSCM. This CPU baseline runs weighted non-negative orthogonal matching pursuit (WNOMP) for one serving cell at a time.
+How does a change in antenna orientation or codebook affect received power at a given location? Estimate the angular power spectrum (APS) from Round 1 beam powers and the antenna response. Apply the new antenna response to the estimated APS to predict Round 2 RSRP.
+
+The paper compares weighted non-negative orthogonal matching pursuit (WNOMP) and RF-LSCM. Because the RF-LSCM project restricts public release of its source code, **only WNOMP is currently available here for channel modeling**.
 
 ### Run
 
-After installing the dependencies, run from the repository root. Use a single scene to estimate the APS, or supply a pair of drive tests from the same cell for evaluation.
+After installing the dependencies, run from the repository root. WNOMP processes one serving cell at a time and requires no point cloud. Use a single round to estimate the APS.
 
 ```bash
 python code/channel_modeling/wnomp.py --data-dir NR/002
+```
+
+To evaluate the model, provide two drive tests from the same cell. Replace the example paths with your local directories.
+
+```bash
 python code/channel_modeling/wnomp.py --before-cell-dir NR/551 --after-cell-dir NR_post_tuning/551
 ```
 
@@ -64,7 +73,7 @@ Each round requires `MR.csv` and either `ep.json` or one serving `<pci>-ep.json`
 
 ### Evaluation and outputs
 
-Average each beam in linear power within 10 m squares. Discard missing and non-finite readings and readings below −140 dBm. WNOMP fits a sparse nonnegative spectrum to valid Round 1 beams only. It selects at most one direction per available beam and refits all selected weights by nonnegative least squares at each step.
+Average each beam in linear power within 10 m squares. Discard missing and non-finite readings and readings below −140 dBm. WNOMP fits a sparse nonnegative spectrum to valid Round 1 beams only. Each step selects a direction and refits all selected weights by nonnegative least squares. The number of directions cannot exceed the number of valid beams in that square.
 
 Keep that spectrum fixed. Align the Round 2 response to the Round 1 frame using circular shifts on the nearest 5° azimuth and 2° tilt bins. Score only measured Round 2 beams in matching squares. MAE and RMSE in dB measure post-adjustment RSRP prediction error. The dataset has no direct APS labels.
 

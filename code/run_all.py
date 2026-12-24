@@ -75,7 +75,7 @@ def main(only=None):
         results[task]["elapsed_seconds"]=time.perf_counter()-t
         print(task,results[task]["metrics"],flush=True)
     summary={"schema_version":1,"run_id":run_id,"seed":args.seed,"source_mr_sha256":data["source_mr_sha256"],
-             "scene_id":data["scene_id"],"started_utc":started,"tasks":results,"scope":"CPU baselines with task-specific inputs and evaluation splits",
+             "scene_id":data["scene_id"],"started_utc":started,"tasks":results,"scope":"Reference implementations with task-specific inputs and evaluation splits",
              "demo_policy":"Precomputed evaluation/display assets; all samples included without selection by error; ground truth is not a model input"}
     save_json(args.output_dir/("summary.json" if only is None else f"summary_{only}.json"),summary)
     entry = TASKS[only].replace(".", "/") if only else "run_all"

@@ -16,15 +16,15 @@ python code/localization_baseline/localization.py --data-dir NR/002 --output-dir
 
 ### 评测方法
 
-采用加权 K 近邻（Weighted K-Nearest Neighbours，WKNN）。参考库包含已知位置的 MR，以有效多小区、多波束 RSRP 及关联小区配置编码为特征。在特征空间选择 5 个近邻，以距离倒数加权其二维坐标。存在零距离指纹时，仅在零距离近邻间平均。查询位置不进入特征或近邻搜索。
+采用加权 k 近邻（WKNN）。参考库包含已知位置的测量记录，以多小区、多波束 RSRP 及关联小区配置编码为特征。在特征空间选择最近的 5 个邻居，以距离倒数加权其二维坐标。存在零距离指纹时，仅在零距离近邻间平均。查询位置不进入特征或近邻搜索。
 
-示例按局部 XY 的 20 m 空间块划分参考集与查询集，固定种子 42。同一位置不跨集合。编码词表只在参考集拟合。保留的查询位置用于最终误差计算和图形对照。此处为空间留出示例，未设置空间缓冲带，也不代表跨场景性能。
+示例按 20 m × 20 m 的 XY 空间块划分数据，随机种子为 42。约 20% 的块用于查询，其余用于建立参考库。同一位置不跨集合。特征词表只在参考集拟合。论文中的定位实验使用 10% 的样本训练、90% 的样本评测，两种划分下的结果不能直接比较。
 
-### 输出与网页示例
+### 输出与指标
 
 `example_results/localization/` 保存二维预测、真实位置、所选近邻及权重、数据划分和评估指标。定位误差以米为单位，报告均值、中位数和第 90 百分位数（P90）。
 
-网页直接显示预测位置、真实位置和误差连线，可切换查询记录。两种位置采用统一展示高度，该高度不参与二维定位或误差计算。
+`example_demo/` 保存逐条查询记录的 JSON 文件及其 gzip 压缩副本。
 
 ## English
 
@@ -42,6 +42,6 @@ python code/localization_baseline/localization.py --data-dir NR/002 --output-dir
 
 Weighted K-nearest neighbours (WKNN) encodes valid RSRP measurements and the supplied cell configuration. It selects five neighbours in feature space and averages their known XY coordinates with inverse-distance weights. Exact fingerprint matches are averaged among the zero-distance neighbours only. Query coordinates are excluded from features and neighbour search.
 
-The example holds out 20 m local-XY spatial blocks using seed 42. Repeated positions remain in one subset. The feature vocabulary is fitted on reference records only. Query labels are used for evaluation and visualization. The split has no spatial buffer and does not assess cross-scene generalization.
+The example reserves about 20% of the 20 m × 20 m XY blocks for queries using seed 42. All records at one location stay together. Only reference records determine the feature vocabulary. The paper uses 10% of samples for training and 90% for evaluation, so the two protocols yield different reference sets.
 
-Report the mean, median and 90th percentile (P90) of localization errors in metres. Predictions, neighbours, weights, split and metrics are saved under `example_results/localization/`.
+Report the mean, median and 90th percentile (P90) of localization errors in metres. The script saves predictions, neighbours, weights, split and metrics under `example_results/localization/`. It also writes per-query data to `example_demo/localization.json` and a gzip-compressed copy.
