@@ -7,7 +7,7 @@
   &nbsp;<sup><a href="http://radioworld.net.cn/">radioworld.net.cn</a></sup>
 </h2>
 
-RadioWorld combines **10,719,006** measurements of reference signal received power (RSRP) from LTE and 5G NR networks, a 3D map covering **31.64 km²** in Shenzhen, and calibrated configurations for **1,668 cells**.
+RadioWorld combines **10M+** measurements of reference signal received power (RSRP) from LTE and 5G NR networks, a 3D map covering **31.64 km²** in Shenzhen, and calibrated configurations for **1,668 cells**.
 
 <p align="center">
   <img src="assets/acquisition.png" width="100%" alt="Aerial imagery, LiDAR scans, radio measurements and antenna records aligned in a common 3D scene.">
