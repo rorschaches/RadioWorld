@@ -1,4 +1,4 @@
-"""Fixed IDW spatial interpolation, independent of RadCloudSplat."""
+"""Radio map construction by inverse-distance weighting."""
 # Direct execution from a task directory uses the shared runner in code/.
 if __name__ == "__main__":
     import sys
@@ -6,7 +6,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import numpy as np
-from common import spatial_split, aggregate_labels, nearest, power_metrics, save_json, save_csv, save_demo, demo_header, content_id
+from common import spatial_split, aggregate_labels, nearest, power_metrics, save_json, save_csv, content_id
 
 
 def idw(reference_xyz, reference_labels, query_xyz, k=8):
@@ -62,14 +62,8 @@ def run(data, output_dir, demo_dir, seed, run_id):
     save_csv(out/"reference_labels.csv",["position_id",*[f"beam_{b}_dbm" for b in beams]],
              [[int(pid),*row] for pid,row in zip(dev,dev_y)])
     method="Spatial IDW: k=8, inverse-square 3D distance, dBm averaging"
-    payload=demo_header(data,"map",method,run_id,split_id,metrics,seed)
-    payload.update({"samples":[{"position_id":int(pid),"truth":t.tolist(),"prediction":p.tolist()} for pid,t,p in zip(test,test_y,prediction)],
-                    "references":[{"position_id":int(pid),"rsrp":v.tolist()} for pid,v in zip(dev,dev_y)],
-                    "valid_beams":beams,"selection_id":selection_id,"eligible_position_ids":eligible.tolist(),
-                    "excluded_incomplete_position_ids":data["map_excluded_position_ids"].tolist()})
-    save_demo(demo_dir,"map",payload)
     return {"task_id":"map","method":method,"split_id":split_id,"metrics":metrics,
-            "original_difference":"Fixed classical IDW8 baseline, not RadCloudSplat reproduction. No method selection on this scene. Point cloud and mesh are visualization backgrounds only."}
+            "original_difference":"Fixed IDW8 CPU baseline. The paper uses RadSplatter."}
 
 
 if __name__ == "__main__":

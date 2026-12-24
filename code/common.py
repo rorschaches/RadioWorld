@@ -249,7 +249,6 @@ def demo_header(data, task, method, run_id, split_id, metrics, seed):
     truth_policies = {
         "completion": "Coordinates are display-only. Hidden RSRP truth is evaluation-only. The observed list contains original measurements: apply the selected hidden mask before showing inputs or running inference.",
         "localization": "Query coordinates are evaluation/display-only. Reference positions are known inputs to WKNN. Query fingerprint RSRP and supplied cell ep are inference inputs; query position truth is withheld.",
-        "map": "Query XYZ and reference XYZ/RSRP are inference inputs. Held-out query RSRP truth is evaluation-only. IDW8 is fixed before this scene evaluation; no method or hyperparameter selection is performed."
     }
     return {"schema_version": 1, "task_id": task, "method": method, "run_id": run_id,
             "scene_id": data["scene_id"], "serving_pcis": data["serving_pcis"],
@@ -285,10 +284,15 @@ def scene_directories(p, args):
     return directories
 
 
-def parser(description):
+def parser(description, *, channel=False):
     p = argparse.ArgumentParser(description=description)
     p.add_argument("--data-dir", type=Path, required=True,
                    help="NR scene directory containing MR.csv, ep.json and neighbor/")
+    if channel:
+        p.add_argument("--before-cell-dir", type=Path,
+                       help="Round 1 for channel modeling (defaults to --data-dir)")
+        p.add_argument("--after-cell-dir", type=Path,
+                       help="Round 2 for scoring APS after antenna adjustment")
     p.add_argument("--output-dir", type=Path, default=Path("results"))
     p.add_argument("--demo-dir", type=Path, default=Path("demo/data"))
     p.add_argument("--seed", type=int, default=42)

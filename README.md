@@ -57,7 +57,7 @@ python -m venv .venv
 
 </details>
 
-Install NumPy, SciPy and scikit-learn.
+Install NumPy, SciPy, scikit-learn and pyproj.
 
 ```bash
 python -m pip install -r code/requirements.txt
@@ -70,62 +70,68 @@ Replace `NR/002` with your local scene directory.
 ```text
 NR/002/
 ├── MR.csv             # XYZ and RSRP
-├── ep.json            # Serving cell
+├── ep.json            # Serving cell and antenna response (a_matrix)
 └── neighbor/
     └── <pci>-ep.json  # Neighbor cell
 ```
 
-The scripts use local coordinates in metres and match cells by `ep.pci`. No point cloud or mesh is required.
+The scripts use local coordinates in metres and match cells by `ep.pci`. Channel modeling also uses the serving cell's `a_matrix`. None of the four CPU baselines requires a point cloud or mesh.
 
 ### Run and verify
 
-Run the three baselines on the same scene, then verify their predictions and metrics.
+Run all four tasks on one scene. Channel modeling estimates a sparse angular power spectrum (APS) for each 10 m grid square. Scoring the APS requires a second drive test after antenna adjustment.
 
 ```bash
 python code/run_all.py --data-dir NR/002 --seed 42
 python code/verify_results.py --data-dir NR/002
 ```
 
+To evaluate all four tasks, supply both rounds for channel modeling. The other tasks still use `NR/002`. The [channel modeling guide](code/channel_modeling/) describes the paired data format.
+
+```bash
+python code/run_all.py --data-dir NR/002 --before-cell-dir NR/551 --after-cell-dir NR_post_tuning/551 --seed 42
+python code/verify_results.py --data-dir NR/002 --before-cell-dir NR/551 --after-cell-dir NR_post_tuning/551
+```
+
 ### Read the results
 
 ```text
 results/
-├── summary.json       # Task metrics
-├── verification.json  # Output checks
-└── data_audit.json    # Input checks
+├── summary.json              # Results for all four tasks
+├── verification.json         # Output checks
+├── data_audit.json           # Input checks
+├── completion/
+├── localization/
+├── map/
+└── channel_modeling/
+    ├── aps.csv               # Round 1 angular spectra
+    ├── predictions.csv       # Matched Round 2 beams, when available
+    └── metrics.json          # Grid counts and post-adjustment errors
 ```
 
-The scripts skip rows with missing or non-finite coordinates. The input audit records their original row IDs.
-
-<details>
-<summary><strong>Run the optional map demo</strong></summary>
-
-The demo needs only `MR.csv` and NumPy 1.24 or later. It compares scattered gaps with a single contiguous gap and writes the results to `results/map_demo_cases/`.
-
-```bash
-python code/map_demo_cases/map_cases.py --data-dir NR/002 --seed 42
-```
-
-</details>
+The input audit records which rows lack finite XYZ coordinates in the local scene.
 
 ## Experiments
 
-This repository implements three benchmarks from the RadioWorld paper. Each task includes code and a guide in English and Chinese.
+Each of the four tasks in the paper has a CPU baseline and a guide in English and Chinese.
 
 <p align="center">
-  <a href="assets/completion-multibeam.png"><img src="assets/completion-multibeam.png" width="32%" alt="RSRP completion with a hidden beam or cell"></a>
-  <a href="assets/localization-multibeam.png"><img src="assets/localization-multibeam.png" width="32%" alt="User localization from multi-cell RSRP fingerprints"></a>
-  <a href="assets/map-multibeam.png"><img src="assets/map-multibeam.png" width="32%" alt="Radio map reconstruction from sparse beam measurements"></a>
+  <a href="code/completion_baseline/"><img src="assets/completion-multibeam.png" width="48%" alt="RSRP completion with a hidden beam or cell"></a>
+  <a href="code/localization_baseline/"><img src="assets/localization-multibeam.png" width="48%" alt="User localization from multi-cell RSRP fingerprints"></a><br>
+  <a href="code/map_baseline/"><img src="assets/map-multibeam.png" width="48%" alt="Radio map construction from sparse beam measurements"></a>
+  <a href="code/channel_modeling/"><img src="assets/channel-multibeam.png" width="48%" alt="Localized statistical channel modeling from beam powers and antenna responses"></a>
 </p>
 
-| Task | Method | Metrics |
+| Task | CPU baseline | Metrics |
 | :--- | :--- | :--- |
 | [RSRP completion](code/completion_baseline/) | Mean visible RSRP | MAE, RMSE (dB) |
 | [User localization](code/localization_baseline/) | Weighted k-NN (k = 5) | Mean, median, P90 (m) |
-| [Radio map reconstruction](code/map_baseline/) | IDW (k = 8) | MAE, RMSE (dB) |
-| [Map demo](code/map_demo_cases/) | IDW by gap type | MAE, RMSE by case (dB) |
+| [Radio map construction](code/map_baseline/) | IDW (k = 8) | MAE, RMSE (dB) |
+| [Localized statistical channel modeling](code/channel_modeling/) | WNOMP | Round 2 RSRP MAE, RMSE (dB) |
 
-Both map experiments use inverse distance weighting (IDW). The demo reports errors separately for scattered and contiguous gaps.
+Radio map construction estimates RSRP at unseen locations. Channel modeling estimates how power varies with direction at each location, then predicts RSRP at the same locations after antenna adjustment.
+
+The paper also evaluates XGBoost for completion, RadSplatter for radio map construction and RF-LSCM for channel modeling.
 
 ## Citation
 

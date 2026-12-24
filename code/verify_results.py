@@ -1,11 +1,12 @@
-"""Independently check saved metrics, masks, splits and browser result exports."""
+"""Check the four task outputs, including angular spectra and Round 2 predictions."""
 import csv
 import gzip
 import json
 import math
-from pathlib import Path
 import numpy as np
-from common import parser, load_data, save_json
+from common import parser, load_data, save_json, content_id
+from channel_modeling.measurements import load_pair, input_hashes, GRID_M, FLOOR_DBM
+from channel_modeling.wnomp import fit_aps
 from completion_baseline import rsrp_completion_mean_baseline as mean
 from localization_baseline import rsrp_localization_wknn_baseline as wknn
 
@@ -26,20 +27,83 @@ def read_csv(path):
     with path.open(newline="",encoding="utf-8") as f:return list(csv.DictReader(f))
 
 
+def verify_channel(args, task, audit):
+    before, after = load_pair(args.before_cell_dir or args.data_dir, args.after_cell_dir)
+    out = args.output_dir / "channel_modeling"
+    hashes = input_hashes(before, after)
+    assert hashes == audit["input_hashes"] == json.loads((out / "inputs.json").read_bytes())
+    assert content_id(hashes) == task["split_id"]
+    metrics = task["metrics"]
+    assert metrics == json.loads((out / "metrics.json").read_bytes())
+    assert metrics["pci"] == before.pci and metrics["cell_id"] == before.cell_id
+    assert metrics["frame"] == before.frame == audit["frame"]
+    assert metrics["grid_size_m"] == GRID_M and metrics["before_grids"] == len(before.grids)
+
+    spectra = {}
+    for row in read_csv(out / "aps.csv"):
+        grid = int(row["grid_x"]), int(row["grid_y"])
+        beta, alpha = int(row["beta_index"]), int(row["alpha_index"])
+        weight = float(row["power_mw"])
+        assert 0 <= beta < 91 and 0 <= alpha < 72 and math.isfinite(weight) and weight > 0
+        spectrum = spectra.setdefault(grid, {})
+        index = beta * 72 + alpha
+        assert index not in spectrum
+        spectrum[index] = weight
+    assert spectra.keys() == before.grids.keys()
+    for grid, spectrum in spectra.items():
+        # Refit from Round 1 alone, including grids absent from Round 2.
+        indices, weights = fit_aps(before.response, before.grids[grid])
+        assert len(spectrum) <= np.isfinite(before.grids[grid]).sum()
+        assert sorted(spectrum) == indices.tolist()
+        np.testing.assert_allclose([spectrum[i] for i in indices], weights, rtol=1e-8, atol=0)
+
+    records = read_csv(out / "predictions.csv")
+    if after is None:
+        assert not records and metrics["targets"] == 0 and metrics["evaluation"] == "APS only"
+        assert not {"mae_db", "rmse_db", "bias_db"} & metrics.keys()
+        return
+
+    # Reproject the exported sparse APS using an independent circular shift.
+    shift = np.rint(after.angles / [5, 2]) - np.rint(before.angles / [5, 2])
+    response = np.roll(after.response, shift.astype(int), axis=(2, 1))
+    matched = spectra.keys() & after.grids.keys()
+    assert metrics["after_grids"] == len(after.grids) and metrics["matched_grids"] == len(matched)
+    assert metrics["evaluation"] == "Round 2 RSRP"
+    check_close(metrics["before_angles_deg"], before.angles)
+    check_close(metrics["after_angles_deg"], after.angles)
+    expected = {(grid, b) for grid in matched for b in np.flatnonzero(np.isfinite(after.grids[grid]))}
+    for row in records:
+        grid = int(row["grid_x"]), int(row["grid_y"])
+        beam = int(row["beam"])
+        expected.remove((grid, beam))
+        power = math.fsum(response[beam].flat[i] * w for i, w in spectra[grid].items())
+        estimate = 10 * math.log10(max(power, 10 ** (FLOOR_DBM / 10)))
+        truth = 10 * math.log10(after.grids[grid][beam])
+        check_close([float(row[k]) for k in ("truth_dbm", "prediction_dbm", "error_db")],
+                    [truth, estimate, estimate - truth])
+    assert not expected
+    independent_power(records, metrics)
+    check_close(np.mean([float(r["error_db"]) for r in records]), metrics["bias_db"])
+
+
 def main():
-    args=parser(__doc__).parse_args()
+    args=parser(__doc__, channel=True).parse_args()
     data=load_data(args.data_dir)
     summary=json.loads((args.output_dir/"summary.json").read_bytes())
     audit=json.loads((args.output_dir/"data_audit.json").read_bytes())
     assert audit["input_hashes"]==data["input_hashes"]
     assert audit["skipped_xyz_row_ids"]==data["skipped_xyz"]
     assert audit["mr_rows"]==len(data["rows"])
+    assert set(summary["tasks"]) == {"completion", "localization", "map", "channel_modeling"}
+    channel = summary["tasks"]["channel_modeling"]
+    verify_channel(args, channel, audit["channel_modeling"])
     demo={}
-    for task in ("completion","localization","map"):
+    for task in ("completion","localization"):
         path=args.demo_dir/f"{task}.json"
         raw=path.read_bytes()
         assert gzip.decompress(path.with_suffix(".json.gz").read_bytes())==raw
         demo[task]=json.loads(raw)
+        assert demo[task]["metrics"] == summary["tasks"][task]["metrics"]
         assert demo[task]["source_mr_sha256"]==data["source_mr_sha256"]
         assert demo[task]["run_id"]==summary["run_id"]
         assert demo[task]["evaluation_only"] is True
@@ -117,13 +181,19 @@ def main():
         check_close(w.sum(),1.)
         check_close(w@positions[sample["reference_position_ids"],:2],sample["pred_xy"])
         check_close(positions[sample["position_id"],:2],sample["truth_xy"])
-    mp=demo["map"]
-    records=read_csv(args.output_dir/"map"/"predictions.csv")
-    independent_power(records,mp["metrics"])
-    for beam in mp["valid_beams"]:
-        independent_power([r for r in records if int(r["beam"])==beam],mp["metrics"]["per_beam"][str(beam)])
-    split=json.loads((args.output_dir/"map"/"split.json").read_text())
-    dev=set(split["reference_position_ids"]);test=set(split["test_position_ids"])
+    map_dir = args.output_dir / "map"
+    metrics = json.loads((map_dir / "metrics.json").read_bytes())
+    assert metrics == summary["tasks"]["map"]["metrics"]
+    beams = metrics["valid_beams"]
+    assert beams == data["valid_beams"]
+    records = read_csv(map_dir / "predictions.csv")
+    independent_power(records, metrics)
+    for beam in beams:
+        independent_power([r for r in records if int(r["beam"]) == beam], metrics["per_beam"][str(beam)])
+    split = json.loads((map_dir / "split.json").read_bytes())
+    assert split.pop("split_id") == summary["tasks"]["map"]["split_id"] == content_id(split)
+    dev = set(split["reference_position_ids"])
+    test = set(split["test_position_ids"])
     eligible=set(split["eligible_position_ids"])
     excluded=set(split["excluded_incomplete_position_ids"])
     assert not dev&test and dev|test==eligible and not eligible&excluded
@@ -132,39 +202,47 @@ def main():
     blocks=lambda ids:{tuple(np.floor(pos[i,:2]/20).astype(int)) for i in ids}
     assert not blocks(dev)&blocks(test)
     assert not blocks(loc_split["reference_position_ids"])&blocks(loc_split["query_position_ids"])
-    refs=mp["references"]
-    refp=np.array([pos[r["position_id"]] for r in refs]);refy=np.array([r["rsrp"] for r in refs])
+    refs = read_csv(map_dir / "reference_labels.csv")
+    ref_ids = [int(r["position_id"]) for r in refs]
+    assert ref_ids == split["reference_position_ids"]
+    refp = pos[ref_ids]
+    refy = np.array([[float(r[f"beam_{b}_dbm"]) for b in beams] for r in refs])
     # Rebuild every published map label directly from MR using Python math.fsum.
     # This is separate from the NumPy accumulation used during generation.
-    grouped={pid:{b:[] for b in mp["valid_beams"]} for pid in eligible}
+    grouped={pid:{b:[] for b in beams} for pid in eligible}
     for row,pid in zip(data["rows"],data["position_ids"]):
         if int(pid) not in grouped:continue
-        for b in mp["valid_beams"]:
+        for b in beams:
             try:value=float(row.get(f"SSB Beam {b} RSRP(dBm)",""))
             except (TypeError,ValueError):continue
             if math.isfinite(value):grouped[int(pid)][b].append(10**(value/10))
-    independent_labels={pid:[10*math.log10(math.fsum(beams[b])/len(beams[b])) for b in mp["valid_beams"]]
-                        for pid,beams in grouped.items()}
-    for r in refs:check_close(independent_labels[r["position_id"]],r["rsrp"],atol=1e-10)
-    for s in mp["samples"]:check_close(independent_labels[s["position_id"]],s["truth"],atol=1e-10)
+    independent_labels={pid:[10*math.log10(math.fsum(values[b])/len(values[b])) for b in beams]
+                        for pid,values in grouped.items()}
+    check_close([independent_labels[pid] for pid in ref_ids], refy, atol=1e-10)
     selection=json.loads((args.output_dir/"map"/"validation_selection.json").read_text())
     assert selection["test_labels_used_for_selection"] is False
     assert selection["hyperparameter_selection_performed"] is False
-    assert selection["selected_config"]==mp["metrics"]["selected_config"]
+    assert selection["selected_config"] == metrics["selected_config"] == {"method":"IDW","k":8,"distance_power":2}
     # Independent distance-squared implementation, operating only on exported reference data.
-    if selection["selected_config"]["method"]=="IDW":
-        for s in mp["samples"]:
-            squared=np.sum((refp-pos[s["position_id"]])**2,axis=1)
-            n=np.argsort(squared,kind="stable")[:8]
-            w=1/squared[n]
-            check_close((refy[n]*w[:,None]).sum(axis=0)/w.sum(),s["prediction"])
+    assert len(records) == len(test) * len(beams)
+    for i, pid in enumerate(split["test_position_ids"]):
+        rows = records[i*len(beams):(i+1)*len(beams)]
+        assert [(int(r["position_id"]), int(r["beam"])) for r in rows] == [(pid, b) for b in beams]
+        check_close(independent_labels[pid], [float(r["truth_dbm"]) for r in rows], atol=1e-10)
+        squared = np.sum((refp - pos[pid])**2, axis=1)
+        n = np.argsort(squared, kind="stable")[:8]
+        w = 1 / squared[n]
+        check_close((refy[n] * w[:, None]).sum(axis=0) / w.sum(), [float(r["prediction_dbm"]) for r in rows])
     report={"passed":True,"run_id":summary["run_id"],"checks":["compressed payload equivalence","source hashes and common stable position IDs",
             "independent saved-prediction metric recomputation","all completion targets originally measured and predictions use only visible RSRP",
             "WKNN predictions equal weighted reference coordinates","localization and map test/reference block separation",
             f"query-position-label perturbation leaves completion inputs, WKNN features and all {len(loc['samples'])} location predictions unchanged",
             "map method and parameters fixed before this scene evaluation","all map labels independently aggregated from raw MR in linear power",
-            "independent IDW reconstruction from exported references"],
-            "completion_samples":len(c["samples"]),"localization_samples":len(loc["samples"]),"map_samples":len(mp["samples"])}
+            "independent IDW reconstruction from exported references",
+            "nonnegative sparse APS refitted from Round 1 only",
+            "Round 2 antenna projection and metrics" if channel["metrics"]["targets"] else "single round has no test scores"],
+            "completion_samples":len(c["samples"]),"localization_samples":len(loc["samples"]),"map_samples":len(test),
+            "channel_grids":channel["metrics"]["before_grids"],"channel_targets":channel["metrics"]["targets"]}
     save_json(args.output_dir/"verification.json",report)
     print(json.dumps(report,ensure_ascii=False,indent=2))
 
