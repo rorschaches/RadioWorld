@@ -1,6 +1,6 @@
 # User localization / 用户定位
 
-[English](#english) · [任务定义 / Protocol](TASK.md) · [baseline_knn_loc.py](baseline_knn_loc.py) · [安装 / Setup](../../README.md#quick-start)
+[English](#english) · [任务定义 / Protocol](TASK.md) · [baseline_knn_loc.py](baseline_knn_loc.py) · [安装 / Setup](../README.md)
 
 ## 中文
 
@@ -33,3 +33,7 @@ See `results/localization/` for row IDs, neighbours, weights, estimates and erro
 ```bash
 python code/localization_baseline/baseline_knn_loc.py --mr_file data/reports_loc.pkl --pci_info_file data/cell_info.json --direction_file data/direction_vectors.json --split_path data/split_loc.pkl --feature_type rsrp --n_neighbors 5
 ```
+
+可选的 FAISS 后端需要额外安装 `faiss-cpu`。默认使用 scikit-learn。
+
+For the optional FAISS backend, install `faiss-cpu` and pass `--knn_backend faiss_cpu` to the GZS command. The default backend uses scikit-learn.

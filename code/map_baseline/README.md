@@ -1,6 +1,6 @@
 # Radio map construction / 无线电地图构建
 
-[English](#english) · [安装与数据 / Setup](../../README.md#quick-start) · [任务定义 / Task definition](RadioMap_Reconstruction任务说明.md) · [RadSplatter](RadSplatter/README.md)
+[English](#english) · [安装与数据 / Setup](../README.md) · [任务定义 / Task definition](RadioMap_Reconstruction任务说明.md) · [RadSplatter](RadSplatter/README.md)
 
 ## 中文
 

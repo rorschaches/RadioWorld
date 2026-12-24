@@ -1,6 +1,6 @@
 # RSRP completion / RSRP 补全
 
-[English](#english) · [任务定义 / Protocol](TASK.md) · [baseline_xgb_gzs.py](baseline_xgb_gzs.py) · [安装 / Setup](../../README.md#quick-start)
+[English](#english) · [任务定义 / Protocol](TASK.md) · [baseline_xgb_gzs.py](baseline_xgb_gzs.py) · [安装 / Setup](../README.md)
 
 ## 中文
 

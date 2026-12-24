@@ -1,6 +1,6 @@
 # Localized Statistical Channel Modeling / 在地化统计信道建模
 
-[English](#english) · [安装与数据格式 / Setup and data](../../README.md#quick-start)
+[English](#english) · [安装与数据格式 / Setup and data](../README.md)
 
 ![WNOMP estimates an angular power spectrum from multi-beam RSRP and the antenna response.](../../assets/channel-multibeam.png)
 
@@ -12,7 +12,7 @@
 
 ### 运行
 
-按[快速开始](../../README.md#quick-start)安装依赖后，在仓库根目录运行。每次处理一个主服小区，无需点云。使用单轮数据即可估计 APS。
+按[快速开始](../README.md)安装依赖后，在仓库根目录运行。每次处理一个主服小区，无需点云。使用单轮数据即可估计 APS。
 
 ```bash
 python code/channel_modeling/wnomp.py --data-dir NR/002
