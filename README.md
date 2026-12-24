@@ -138,10 +138,7 @@ If you use RadioWorld, please cite the manuscript and report the dataset version
 ```bibtex
 @unpublished{liu2026radioworld,
   title  = {A First Real-Field Large-Scale High-Precision Multi-Modal Dataset for Wireless World Modeling},
-  author = {Liu, Xiaobo and Li, Xinhao and Li, Lei and Qin, Xinyu and
-            Peng, Bingsheng and Wang, Yiheng and Pu, Wenqiang and Xue, Ye and
-            Zhu, Guangxu and Shen, Chao and Wei, Zizhuang and You, Weikang and
-            Chang, Tsung-Hui and Luo, Zhi-Quan},
+  author = {},
   year   = {2026},
   note   = {{RadioWorld} manuscript},
   url    = {http://radioworld.net.cn/}
