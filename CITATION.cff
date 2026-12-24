@@ -1,0 +1,43 @@
+cff-version: 1.2.0
+message: "Please cite the RadioWorld manuscript and report the dataset version and scenes you used."
+type: software
+title: "RadioWorld benchmark implementations"
+authors:
+  - name: "RadioWorld contributors"
+repository-code: "https://github.com/rorschaches/RadioWorld"
+url: "http://radioworld.net.cn/"
+preferred-citation:
+  type: unpublished
+  title: "A First Real-Field Large-Scale High-Precision Multi-Modal Dataset for Wireless World Modeling"
+  authors:
+    - family-names: Liu
+      given-names: Xiaobo
+    - family-names: Li
+      given-names: Xinhao
+    - family-names: Li
+      given-names: Lei
+    - family-names: Qin
+      given-names: Xinyu
+    - family-names: Peng
+      given-names: Bingsheng
+    - family-names: Wang
+      given-names: Yiheng
+    - family-names: Pu
+      given-names: Wenqiang
+    - family-names: Xue
+      given-names: Ye
+    - family-names: Zhu
+      given-names: Guangxu
+    - family-names: Shen
+      given-names: Chao
+    - family-names: Wei
+      given-names: Zizhuang
+    - family-names: You
+      given-names: Weikang
+    - family-names: Chang
+      given-names: Tsung-Hui
+    - family-names: Luo
+      given-names: Zhi-Quan
+  year: 2026
+  notes: "RadioWorld manuscript"
+  url: "http://radioworld.net.cn/"

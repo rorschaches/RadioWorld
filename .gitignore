@@ -1,0 +1,27 @@
+# Local environments and caches
+.venv/
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.DS_Store
+Thumbs.db
+.env
+
+# Measurements, configurations and per-record outputs
+NR/
+scene/
+[0-9][0-9][0-9]/
+data/
+neighbor/
+neighbors/
+*-ep.json
+ep.json
+*.csv
+*.las
+*.ply
+results/
+demo/
+example_results/
+example_demo/
+*.json.gz
+*.log

@@ -1,0 +1,76 @@
+"""Run three local-scene CPU baselines and export evaluation-only interactive data."""
+from __future__ import annotations
+import importlib.metadata
+import platform
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from common import parser, load_data, save_json, sha256, content_id
+from importlib import import_module
+
+
+TASKS = {
+    "completion": "completion_baseline.completion",
+    "localization": "localization_baseline.localization",
+    "map": "map_baseline.radiomap",
+}
+
+
+def main(only=None):
+    args=parser(__doc__).parse_args()
+    start=time.perf_counter()
+    started=datetime.now(timezone.utc).isoformat()
+    data=load_data(args.data_dir)
+    code_root=Path(__file__).parent
+    hashes={p.relative_to(code_root).as_posix():sha256(p) for p in sorted(code_root.rglob("*"))
+            if p.is_file() and p.suffix in {".py",".txt",".yml"}}
+    run_id=data["scene_id"]+"-"+content_id({"inputs":data["input_hashes"],"code":hashes,"seed":args.seed})[:16]
+    versions={name:importlib.metadata.version(name) for name in ["numpy","scipy","scikit-learn"]}
+    audit={"scene_id":data["scene_id"],"mr_rows":len(data["rows"]),"unique_xyz":len(data["positions"]),"unique_xy":len(np_unique_xy(data)),"position_id_definition":"zero-based lexicographic exact XYZ",
+           "raw_mr_rows":len(data["rows"])+len(data["skipped_xyz"]),
+           "skipped_xyz_rows":len(data["skipped_xyz"]),"skipped_xyz_row_ids":data["skipped_xyz"],
+           "mr_row_id_definition":"zero-based source MR record index, excluding the header",
+           "source_mr_sha256":data["source_mr_sha256"],"input_hashes":data["input_hashes"],"valid_serving_beam_counts":{},
+           "observed_pci_count":len({pci for cells in data["cells"] for pci in cells}),"catalogue_pci_count":len(data["catalogue"]),
+           "coordinate_convention":"MR local XYZ used in metres; no longitude/latitude reconstruction",
+           "point_cloud_used_by_baselines":False,"mesh_used_by_baselines":False,
+           "map_valid_beams":data["valid_beams"],"map_eligible_positions":len(data["map_eligible_position_ids"]),
+           "map_excluded_position_ids":data["map_excluded_position_ids"].tolist(),
+           "map_eligibility_rule":"Every globally observed serving beam must have at least one finite measurement at the position. Missingness only, never signal magnitudes or errors, determines eligibility."}
+    from common import number
+    import numpy as np
+    for b in range(8):
+        audit["valid_serving_beam_counts"][str(b)]=sum(np.isfinite(number(r.get(f"SSB Beam {b} RSRP(dBm)"))) for r in data["rows"])
+        audit["valid_serving_beam_counts"][str(b)]=int(audit["valid_serving_beam_counts"][str(b)])
+    save_json(args.output_dir/"data_audit.json",audit)
+    results={}
+    for task, module_name in TASKS.items():
+        if only and task != only:
+            continue
+        run = import_module(module_name).run
+        t=time.perf_counter()
+        results[task]=run(data,args.output_dir,args.demo_dir,args.seed,run_id)
+        results[task]["elapsed_seconds"]=time.perf_counter()-t
+        print(task,results[task]["metrics"],flush=True)
+    summary={"schema_version":1,"run_id":run_id,"seed":args.seed,"source_mr_sha256":data["source_mr_sha256"],
+             "scene_id":data["scene_id"],"started_utc":started,"tasks":results,"scope":"Local single-scene examples; completion has no training; spatial holdouts have no guard buffer",
+             "demo_policy":"Precomputed evaluation/display assets; all samples included without selection by error; ground truth is not a model input"}
+    save_json(args.output_dir/("summary.json" if only is None else f"summary_{only}.json"),summary)
+    entry = TASKS[only].replace(".", "/") if only else "run_all"
+    record={"run_id":run_id,"started_utc":started,"completed_utc":datetime.now(timezone.utc).isoformat(),
+            "elapsed_seconds":time.perf_counter()-start,"python":platform.python_version(),"implementation":platform.python_implementation(),
+            "platform":platform.system(),"architecture":platform.machine(),"device":"CPU","dependencies":versions,
+            "command_portable":f"python code/{entry}.py --data-dir /path/to/scene --output-dir results --demo-dir demo/data --seed {args.seed}",
+            "actual_argv":sys.argv,"code_sha256":hashes,"input_sha256":data["input_hashes"],
+            "test_selection":"IDW k=8, inverse-square 3D distance fixed before this scene's evaluation. No method or hyperparameter selection on scene targets."}
+    save_json(args.output_dir/("run_record.json" if only is None else f"run_record_{only}.json"),record)
+    print("run_id",run_id,"elapsed_seconds",round(record["elapsed_seconds"],3),flush=True)
+
+
+def np_unique_xy(data):
+    import numpy as np
+    return np.unique(data["positions"][:, :2], axis=0)
+
+
+if __name__=="__main__":main()
