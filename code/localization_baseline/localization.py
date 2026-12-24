@@ -27,7 +27,11 @@ def predict(reference_vectors, reference_xy, query_vectors, k=5):
 
 
 def run(data, output_dir, demo_dir, seed, run_id):
-    ref,query,split=spatial_split(data["xyz"],seed=seed)
+    eligible = np.array([i for i, cells in enumerate(data["cells"]) if cells], dtype=int)
+    if not len(eligible):
+        raise ValueError("No measured fingerprints for localization")
+    ref, query, split = spatial_split(data["xyz"][eligible], seed=seed)
+    ref, query = eligible[ref], eligible[query]
     cfg=module.build_config_features(data["catalogue"])
     def fingerprints(indices):
         for i in indices:
@@ -42,7 +46,7 @@ def run(data, output_dir, demo_dir, seed, run_id):
     metrics={**location_metrics(truth,pred),"reference_rows":len(ref),"query_rows":len(query),
              "reference_positions":len(np.unique(data["position_ids"][ref])),
              "query_positions":len(np.unique(data["position_ids"][query])),
-             "feature_dimensions":reference.shape[1],"k":5,"ep_weight":.25,
+             "feature_dimensions":reference.shape[1],"k":min(5, len(ref)),"ep_weight":.25,
              "input_setting":"RSRP + all supplied ep fields; no a_matrix, point cloud, RSRQ/SINR or query location",
              "ep_fields_used":sorted({k for ep in data["catalogue"].values() for k in ep}),
              "reference_centroid":location_metrics(truth,np.broadcast_to(data["xyz"][ref,:2].mean(axis=0),pred.shape))}
@@ -69,7 +73,7 @@ def run(data, output_dir, demo_dir, seed, run_id):
     payload.update({"samples":samples,"reference_position_ids":split["reference_position_ids"],"target_dimensions":2})
     save_demo(demo_dir,"localization",payload)
     return {"task_id":"localization","method":payload["method"],"split_id":split_id,"metrics":metrics,
-            "original_difference":"Original feature encoding and inverse-distance WKNN retained; local XY labels, nested neighbor JSON, all available rows, reference-only vocabulary and saved NumPy spatial-block split replace old lon/lat, root-only catalogue, 200-row sample and GroupShuffleSplit"}
+            "original_difference":"The full scene uses all eligible local fingerprints and a saved NumPy block split. The standalone example samples up to 200 rows per scene."}
 
 
 if __name__ == "__main__":

@@ -1,0 +1,7 @@
+numpy>=1.23
+scipy>=1.10
+pandas>=1.5
+pyproj>=3.4
+torch>=2.0
+PyYAML>=6.0
+laspy>=2.4

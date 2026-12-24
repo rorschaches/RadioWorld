@@ -2,3 +2,7 @@ numpy>=1.24,<3
 scipy>=1.10,<2
 scikit-learn>=1.2,<2
 pyproj>=3.4,<4
+pandas>=1.5,<4
+torch>=2.0
+PyYAML>=6
+laspy>=2.4

@@ -1,45 +1,49 @@
-# Radio Map Construction / 无线电地图构建
+# Radio map construction / 无线电地图构建
 
-[English](#english) · [安装与数据格式 / Setup and data](../../README.md#quick-start)
+[English](#english) · [安装与数据 / Setup](../../README.md#quick-start) · [任务定义 / Task definition](RadioMap_Reconstruction任务说明.md) · [RadSplatter](RadSplatter/README.md)
 
 ## 中文
 
-使用已知位置的 RSRP 和查询位置的坐标，通过反距离加权插值预测各波束的信号强度。
+**RadSplatter** 使用同一主服小区的稀疏多波束测量、基站工参和可选点云，预测未观测位置的 RSRP。训练和推理都需要查询场景的几何信息。
 
-### 环境与数据
+### 运行
 
-按仓库首页说明安装依赖。从仓库根目录运行以下命令，将 `NR/002` 换为含有 `MR.csv`、`ep.json` 和 `neighbor/` 的场景目录。
+从仓库根目录执行。将 `NR/002` 换为包含 `MR.csv`、`ep.json` 及可选 `002.las` 的场景目录。以下命令用 5 步训练检查流程。去掉 `--map-iterations 5` 即按默认配置训练 20000 步。可用 `--map-gpu -1` 切换到 CPU。
 
 ```bash
-python code/map_baseline/radiomap.py --data-dir NR/002 --output-dir example_results --seed 42
+python code/map_baseline/radiomap.py --data-dir NR/002 --seed 42 --map-iterations 5
 ```
 
-### 评测方法
+脚本自动读取与场景同名的 LAS 文件，也可通过 `--map-las` 指定坐标系一致的点云。没有点云时，仅从训练集位置采样。默认最多使用 6000 个候选点和 2000 个散射体。需要分步运行或使用经纬度数据时，请参阅 [RadSplatter 独立脚本](RadSplatter/README.md)。
 
-本示例采用反距离加权插值（IDW）。对每个波束，将同一 XYZ 位置的重复测量从 dBm 转为线性功率，求均值后转回 dBm。只保留对场景内每个有效主服波束都有观测的位置。
+### 划分与评测
 
-按 20 m × 20 m 的 XY 空间块划分数据，使用种子 42 留出约 20% 的块作为测试集。对每个查询位置，选取三维空间中最近的 8 个参考位置，参考位置不足 8 个时全部使用。按距离平方的倒数加权，在 dBm 域逐波束预测。测试位置的实测 RSRP 仅用于评分。
+1. 将三维位置按 0.5 m 量化，同一网格中每个波束分别对实测 dBm 值取算术平均。保留 8 个槽位，只对 0–6 号波束的有效值训练和评分。
+2. 以基站天线为原点，划分 20 m × 20 m 的平面块。约 80% 的块用于开发，20% 用于测试。开发块中约八分之一用于验证。归一化只使用训练集功率。
+3. 按验证集 MAE 选取权重，重新加载后计算测试集 MAE 和 RMSE，单位为 dB。每个有效的位置与波束组合计一次。
 
-### 输出与指标
-
-`example_results/map/` 保存参考位置编号及波束功率、查询预测、数据划分、固定参数和评测指标。按有效位置与波束组合计算平均绝对误差（MAE）和均方根误差（RMSE），单位为 dB。
+`results/map/` 下的 `metrics.json` 保存总体与各波束误差，`predictions.csv` 保存实测值与预测值，`split.json` 保存空间划分，`validation_selection.json` 记录选模依据。位置编号从 0 开始，对应 `data/location.npy` 的行号。预处理生成的索引文本从 1 开始。请保留 `data/` 和 `model/` 以便复核。
 
 ## English
 
-Predict per-beam RSRP at query locations from nearby reference measurements using inverse-distance weighting.
+**RadSplatter** estimates multi-beam RSRP at unobserved 3D locations from sparse serving-cell measurements, a base-station configuration and optional point-cloud geometry.
 
-### Setup and data
+### Run
 
-Run from the repository root after installing the dependencies. Replace `NR/002` with the scene directory containing `MR.csv`, `ep.json` and `neighbor/`.
+From the repository root, replace `NR/002` with a scene containing `MR.csv`, `ep.json` and optionally `002.las`. The following command runs five steps as a quick check. Remove `--map-iterations 5` for the default 20,000 steps. Add `--map-gpu -1` to use a CPU.
 
 ```bash
-python code/map_baseline/radiomap.py --data-dir NR/002 --output-dir example_results --seed 42
+python code/map_baseline/radiomap.py --data-dir NR/002 --seed 42 --map-iterations 5
 ```
 
-### Evaluation
+The script reads `<scene>.las` automatically or accepts an aligned cloud via `--map-las`. If no cloud is available, it samples only training locations. It uses up to 6,000 candidate points and 2,000 scatterers by default. See the [standalone scripts](RadSplatter/README.md) for geographic data and separate preparation, training and testing commands.
 
-For each beam, average repeated measurements at identical XYZ positions in linear power and convert the result back to dBm. Keep positions with at least one reading for every serving beam observed in the scene.
+### Split and evaluation
 
-Use seed 42 to hold out about 20% of the 20 m × 20 m XY blocks. For each query, inverse distance weighting (IDW) selects the eight nearest reference positions in three dimensions, or all positions if fewer are available. It averages each beam's dBm values using inverse-square-distance weights. Held-out RSRP values enter only the scoring step.
+1. Quantize XYZ at 0.5 m and average finite dBm readings per beam in each bin. Keep eight output slots. Only measured values in slots 0–6 contribute to training and scoring.
+2. Form 20 m XY blocks relative to the serving antenna. Use approximately 80% of blocks for development and 20% for testing. Reserve one eighth of development blocks for validation. Fit power normalization on training labels alone.
+3. Select the checkpoint with the lowest validation MAE. Reload it and compute MAE and RMSE in dB across all measured test location–beam pairs.
 
-Report MAE and root mean squared error (RMSE) in dB across eligible position–beam pairs. Saved outputs under `example_results/map/` include the fixed-method record, reference data, predictions, splits and metrics.
+Under `results/map/`, see `metrics.json` for overall and per-beam errors, `predictions.csv` for observations and predictions, `split.json` for the partitions and `validation_selection.json` for checkpoint selection. Position IDs are zero-based rows of `data/location.npy`. The preprocessing index files are one-based. Keep `data/` and `model/` for verification.
+
+[RadSplatter paper](https://arxiv.org/abs/2502.12686v1) · [MIT license](RadSplatter/LICENSE)

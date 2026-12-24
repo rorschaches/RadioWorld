@@ -26,3 +26,7 @@ example_results/
 example_demo/
 *.json.gz
 *.log
+logs/
+*.pth
+*.npy
+*.npz

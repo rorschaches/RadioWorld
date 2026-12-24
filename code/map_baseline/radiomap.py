@@ -1,71 +1,94 @@
-"""Radio map construction by inverse-distance weighting."""
-# Direct execution from a task directory uses the shared runner in code/.
+"""Train and evaluate RadSplatter on a single NR serving cell."""
+from pathlib import Path
+import json
+
 if __name__ == "__main__":
     import sys
-    from pathlib import Path
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import numpy as np
-from common import spatial_split, aggregate_labels, nearest, power_metrics, save_json, save_csv, content_id
+import yaml
+
+from common import content_id, parser, power_metrics, save_csv, save_json, sha256
+from map_baseline.RadSplatter.prepare_cuhksz_cell import prepare
+from map_baseline.RadSplatter.train_radsplatter import DGS_Runner, setup_device
 
 
-def idw(reference_xyz, reference_labels, query_xyz, k=8):
-    """Predict using reference signals and query geometry only."""
-    distances,indices=nearest(reference_xyz,query_xyz,k)
-    prediction=[]
-    for ds,idx in zip(distances,indices):
-        exact=ds<=1e-12
-        w=exact.astype(float) if exact.any() else 1/ds**2
-        prediction.append(np.average(reference_labels[idx],axis=0,weights=w))
-    return np.asarray(prediction)
+def geometry(args):
+    path = args.map_las or args.data_dir / (args.data_dir.name + ".las")
+    if args.map_las is not None and not path.is_file():
+        raise FileNotFoundError(path)
+    return path if path.is_file() else None
 
 
-def run(data, output_dir, demo_dir, seed, run_id):
-    positions=data["positions"]
-    beams=data["valid_beams"]
-    eligible=data["map_eligible_position_ids"]
-    reference_indices,test_indices,outer=spatial_split(positions[eligible],seed=seed)
-    dev,test=eligible[reference_indices],eligible[test_indices]
-    chosen={"method":"IDW","k":8,"distance_power":2}
-    selection={"selection_rule":"Method and parameters fixed before evaluating this scene. No data-driven method selection.",
-               "outer_test_seed":seed,"block_m":20,"reference_positions":len(dev),
-               "locked_test_positions":len(test),"test_labels_used_for_selection":False,
-               "hyperparameter_selection_performed":False,"selected_config":chosen}
-    out=output_dir/"map"
-    save_json(out/"validation_selection.json",selection)
-    selection_id=content_id(selection)
-    # Only reference labels are aggregated before inference. Withheld targets are
-    # aggregated afterwards and used solely for scoring and visual comparison.
-    dev_y=aggregate_labels(data,dev,beams)
-    prediction=idw(positions[dev],dev_y,positions[test],k=8)
-    test_y=aggregate_labels(data,test,beams)
-    if not np.isfinite(dev_y).all() or not np.isfinite(test_y).all():
-        raise ValueError("Map-eligible positions must have each target beam")
-    metrics={**power_metrics(test_y,prediction),"reference_positions":len(dev),"query_positions":len(test),
-             "raw_rows":len(data["rows"]),"unique_positions":len(positions),"eligible_positions":len(eligible),
-             "excluded_incomplete_positions":len(data["map_excluded_position_ids"]),"valid_beams":beams,
-             "per_beam":{str(b):power_metrics(test_y[:,j],prediction[:,j]) for j,b in enumerate(beams)},
-             "selected_config":chosen,"hyperparameter_selection_performed":False,
-             "reference_mean":power_metrics(test_y,np.broadcast_to(dev_y.mean(axis=0),test_y.shape))}
-    distances,_=nearest(positions[dev],positions[test],1)
-    metrics["nearest_reference_distance_m_min_median_max"]=np.percentile(distances[:,0],[0,50,100]).tolist()
-    split={**outer,"reference_position_ids":dev.tolist(),"test_position_ids":test.tolist(),
-           "eligible_position_ids":eligible.tolist(),"excluded_incomplete_position_ids":data["map_excluded_position_ids"].tolist(),
-           "eligibility_rule":"At least one finite measurement for every globally observed serving beam at this XYZ. Uses missingness only, not signal magnitudes.",
-           "position_id_definition":"zero-based lexicographically sorted unique exact XYZ across all MR rows",
-           "aggregation":"mean in linear power across exact XYZ duplicates, then dBm",
-           "selection_id":selection_id,"model_fit":"Fixed IDW8 uses reference labels only"}
-    split_id=content_id(split)
-    save_json(out/"metrics.json",metrics);save_json(out/"split.json",{"split_id":split_id,**split})
-    save_csv(out/"predictions.csv",["position_id","beam","truth_dbm","prediction_dbm","error_db"],
-             [[int(pid),b,float(t[j]),float(p[j]),float(p[j]-t[j])] for pid,t,p in zip(test,test_y,prediction) for j,b in enumerate(beams)])
-    save_csv(out/"reference_labels.csv",["position_id",*[f"beam_{b}_dbm" for b in beams]],
-             [[int(pid),*row] for pid,row in zip(dev,dev_y)])
-    method="Spatial IDW: k=8, inverse-square 3D distance, dBm averaging"
-    return {"task_id":"map","method":method,"split_id":split_id,"metrics":metrics,
-            "original_difference":"This example uses IDW with up to eight neighbours. The paper evaluates RadSplatter."}
+def configuration(out, seed, iterations):
+    settings = Path(__file__).parent / "RadSplatter" / "radsplatter_setting.yml"
+    config = yaml.safe_load(settings.read_text(encoding="utf-8-sig"))
+    config["path"].update(datadir=out / "data", logdir=out, expname="model")
+    config["train"].update(seed=seed, total_iterations=iterations, load_ckpt=False)
+    return config
+
+
+def run(args):
+    if args.map_iterations < 1:
+        raise ValueError("--map-iterations must be positive")
+    out = args.output_dir / "map"
+    prepared = out / "data"
+    config = configuration(out, args.seed, args.map_iterations)
+    meta = prepare(args.data_dir, prepared, seed=args.seed, n_points=args.map_points, las=geometry(args))
+    device = setup_device(args.seed, args.map_gpu)
+    trainer = DGS_Runner("train", device, **config)
+    trainer.train()
+    del trainer
+    # A new instance loads the checkpoint selected on validation data.
+    evaluator = DGS_Runner("test", device, **config)
+    scores, estimates = evaluator.eval_network_rsrp(collect=True)
+    evaluator.write_metrics(scores)
+    dataset = evaluator.eval_iter.dataset
+    indices = dataset.dataset_index
+    truth = dataset.nn_labels.numpy()[:, :evaluator.beams].astype(np.float64)
+    estimates = estimates.astype(np.float64)
+    valid = np.isfinite(truth)
+    per_beam = {}
+    for beam in range(evaluator.beams):
+        keep = valid[:, beam]
+        if keep.any():
+            per_beam[str(beam)] = power_metrics(truth[keep, beam], estimates[keep, beam])
+
+    split = {"seed": args.seed, "block_m": meta["block_m"], "coord_round_m": meta["coord_round"],
+             "position_id_definition": "Zero-based row of data/location.npy, relative to the serving antenna",
+             "aggregation": "Mean of finite dBm measurements per beam in each quantized XYZ bin"}
+    for group in ("train", "val", "test"):
+        ids = np.loadtxt(prepared / f"{group}_index.txt", dtype=np.int64, ndmin=1) - 1
+        split[group + "_position_ids"] = ids.tolist()
+    split_id = content_id(split)
+    validation = json.loads((evaluator.directory / "validation_metrics.json").read_bytes())
+    if validation["step"] != evaluator.step or validation["mae_db"] != evaluator.best:
+        raise ValueError("Checkpoint and validation record disagree")
+    selection = {"method": "RadSplatter", "criterion": "minimum validation MAE",
+                 "test_labels_used_for_selection": False, "validation": validation,
+                 "iterations": args.map_iterations, "data_id": evaluator.data_id,
+                 "checkpoint_sha256": sha256(evaluator.ckpts / "best.pth")}
+    metrics = {**power_metrics(truth[valid], estimates[valid]), "per_beam": per_beam,
+               "train_positions": meta["n_train"], "validation_positions": meta["n_val"],
+               "query_positions": meta["n_test"], "geometry": meta["points_source"],
+               "candidate_points": meta["n_points"], "scatterers": len(evaluator.model._T),
+               "best_step": evaluator.step}
+    save_json(out / "split.json", {"split_id": split_id, **split})
+    save_json(out / "validation_selection.json", selection)
+    save_json(out / "metrics.json", metrics)
+    save_csv(out / "predictions.csv",
+             ["position_id", "beam", "truth_dbm", "prediction_dbm", "error_db"],
+             ((int(indices[i]), int(b), truth[i, b], estimates[i, b], estimates[i, b] - truth[i, b])
+              for i, b in zip(*np.nonzero(valid))))
+    return {"task_id": "map", "method": "RadSplatter", "device": str(device),
+            "iterations": args.map_iterations, "split_id": split_id, "metrics": metrics}
+
+
+def main():
+    args = parser(__doc__, radio_map=True).parse_args()
+    print(json.dumps(run(args), indent=2, allow_nan=False))
 
 
 if __name__ == "__main__":
-    from run_all import main
-    main("map")
+    main()

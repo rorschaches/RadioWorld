@@ -49,16 +49,16 @@ The table lists the methods available in this repository. Select a task for code
 | :--- | :--- | :--- |
 | [RSRP completion](code/completion_baseline/) | Mean imputation | MAE, RMSE (dB) |
 | [User localization](code/localization_baseline/) | Weighted k‑NN (k = 5) | Mean, median, P90 error (m) |
-| [Radio map construction](code/map_baseline/) | IDW (k = 8) | MAE, RMSE (dB) |
+| [Radio map construction](code/map_baseline/) | **RadSplatter** | MAE, RMSE (dB) |
 | [Localized statistical channel modeling](code/channel_modeling/) | WNOMP | Round 2 RSRP MAE, RMSE (dB) |
 
 The paper evaluates WNOMP and RF-LSCM for channel modeling. Because the RF-LSCM project restricts public release of its source code, **we currently share only the WNOMP implementation for this task**.
 
-The paper also evaluates XGBoost for RSRP completion and RadSplatter for radio map construction. The examples here use mean imputation and inverse distance weighting (IDW), respectively.
+The paper also evaluates XGBoost for RSRP completion. This repository provides the mean imputation baseline. For radio map construction, see the [RadSplatter implementation](code/map_baseline/RadSplatter/) and the [method paper](https://arxiv.org/abs/2502.12686v1).
 
 ## Quick start
 
-Use **Python 3.10+** and run the commands from the repository root. All four methods run on a CPU.
+Use **Python 3.10+** and run the commands from the repository root. We recommend a CUDA-enabled PyTorch build for RadSplatter. To run on a CPU, add `--map-gpu -1` to the training command.
 
 <details>
 <summary><strong>Virtual environment setup</strong> (optional)</summary>
@@ -93,25 +93,28 @@ Replace `NR/002` with the path to an anonymized NR scene. Keep the measurement r
 NR/002/
 ├── MR.csv             # Local XYZ in metres and beam RSRP in dBm
 ├── ep.json            # Serving cell and antenna response (a_matrix)
+├── 002.las             # Optional aligned point cloud for RadSplatter
 └── neighbor/
     └── <pci>-ep.json  # One configuration per observed neighbor
 ```
 
-The scripts match cells by `ep.pci` within each scene. WNOMP also needs the serving cell's `a_matrix`. The four examples run without point clouds or meshes.
+The scripts match cells by `ep.pci` within each scene. WNOMP also needs the serving cell's `a_matrix`. RadSplatter automatically reads `<scene>.las` when available. Without a point cloud it initializes geometry from training locations only. No task requires a mesh.
 
 ### Run and verify
+
+The commands below use **five training steps** to check that all four tasks run. For the full RadSplatter schedule, remove `--map-iterations 5` to run 20,000 steps. Use the validation set to select the checkpoint. A short run only checks the pipeline and does not reproduce the paper’s results.
 
 With **one round** of measurements, the first three tasks report prediction errors. WNOMP estimates an angular power spectrum (APS) for each 10 m grid square with valid measurements.
 
 ```bash
-python code/run_all.py --data-dir NR/002 --seed 42
+python code/run_all.py --data-dir NR/002 --seed 42 --map-iterations 5
 python code/verify_results.py --data-dir NR/002
 ```
 
 To evaluate channel modeling, supply **two rounds** of drive tests from the same cell before and after antenna adjustment. WNOMP fits the APS using Round 1 and predicts Round 2 RSRP at matching locations. The other tasks still use `NR/002`. See the [paired data format](code/channel_modeling/README.md#inputs).
 
 ```bash
-python code/run_all.py --data-dir NR/002 --before-cell-dir NR/551 --after-cell-dir NR_post_tuning/551 --seed 42
+python code/run_all.py --data-dir NR/002 --before-cell-dir NR/551 --after-cell-dir NR_post_tuning/551 --seed 42 --map-iterations 5
 python code/verify_results.py --data-dir NR/002 --before-cell-dir NR/551 --after-cell-dir NR_post_tuning/551
 ```
 
@@ -119,7 +122,7 @@ python code/verify_results.py --data-dir NR/002 --before-cell-dir NR/551 --after
 
 Start with `results/summary.json` for all four tasks. After verification, check `results/verification.json` for `"passed": true`. The input audit in `results/data_audit.json` lists local records skipped because of missing or non-finite coordinates.
 
-Each task saves its outputs under `results/` in `completion/`, `localization/`, `map/` or `channel_modeling/`. The verification script also reads the completion and localization exports in `demo/data/`. Keep both directories until verification finishes.
+Each task saves its outputs under `results/` in `completion/`, `localization/`, `map/` or `channel_modeling/`. The verification script also reads the completion and localization exports in `demo/data/`. Keep both directories until verification finishes. The map verifier reloads the selected RadSplatter checkpoint, checks the spatial split and recomputes the errors from measured location–beam pairs.
 
 ## Citation
 

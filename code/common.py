@@ -8,6 +8,7 @@ import math
 import json
 from pathlib import Path
 import numpy as np
+from completion_baseline.rsrp_completion_mean_baseline import _number, extract_cells
 
 
 def json_bytes(value, compact=False):
@@ -51,34 +52,6 @@ def content_id(value):
     return hashlib.sha256(json_bytes(value, compact=True)).hexdigest()
 
 
-def _number(value):
-    try:
-        result = float(value)
-    except (TypeError, ValueError):
-        return None
-    return result if math.isfinite(result) else None
-
-
-def extract_cells(row):
-    """Return {PCI: {beam_index: RSRP}} from all seven MR cell slots."""
-    cells = {}
-    slots = [("NR Serving PCI", "SSB Beam {} RSRP(dBm)")]
-    slots += [
-        (f"Neighbor {n} PCI", f"Neighbor {n} SSB Beam {{}} RSRP(dBm)")
-        for n in range(1, 7)
-    ]
-    for pci_column, beam_template in slots:
-        pci_value = _number(row.get(pci_column))
-        if pci_value is None or not pci_value.is_integer():
-            continue
-        beams = cells.setdefault(int(pci_value), {})
-        for beam in range(8):
-            value = _number(row.get(beam_template.format(beam)))
-            if value is not None:
-                beams.setdefault(beam, value)
-    return {pci: beams for pci, beams in cells.items() if beams}
-
-
 def number(value):
     try:
         v = float(value)
@@ -92,6 +65,8 @@ def iter_measurements(path, *, serving_only=False, skipped=None):
     with Path(path).open(encoding="utf-8-sig", newline="") as stream:
         reader = csv.reader(stream)
         fields = next(reader, [])
+        if len(fields) != len(set(fields)):
+            raise ValueError(f"{path}: duplicate MR column names")
         required = set("XYZ") | {f"SSB Beam {b} RSRP(dBm)" for b in range(8)}
         if not serving_only:
             required.add("NR Serving PCI")
@@ -156,21 +131,11 @@ def load_data(data_dir):
     if missing:
         raise ValueError(f"Missing supplied ep configuration for observed PCI: {sorted(missing)}")
     serving_pcis = sorted({int(v) for r in rows if (v := _number(r.get("NR Serving PCI"))) is not None})
-    beam_observed = np.zeros((len(positions), 8), dtype=bool)
-    for row, pid in zip(rows, position_ids):
-        for beam in range(8):
-            beam_observed[pid, beam] |= np.isfinite(number(row.get(f"SSB Beam {beam} RSRP(dBm)")))
-    valid_beams = np.flatnonzero(beam_observed.any(axis=0)).tolist()
-    if not valid_beams:
-        raise ValueError("No valid serving-beam RSRP observations")
-    complete_ids = np.flatnonzero(beam_observed[:, valid_beams].all(axis=1))
     return {"rows": rows, "xyz": xyz, "positions": positions, "position_ids": position_ids,
             "cells": cells, "catalogue": catalogue, "input_hashes": inputs,
             "source_mr_sha256": inputs["MR.csv"], "row_ids": row_ids, "skipped_xyz": skipped,
             "scene_id": data_dir.resolve().name,
-            "serving_pcis": serving_pcis, "valid_beams": valid_beams,
-            "map_eligible_position_ids": complete_ids,
-            "map_excluded_position_ids": np.flatnonzero(~beam_observed[:, valid_beams].all(axis=1))}
+            "serving_pcis": serving_pcis}
 
 
 def spatial_split(xyz, seed=42, block_m=20, fraction=.2):
@@ -191,27 +156,6 @@ def spatial_split(xyz, seed=42, block_m=20, fraction=.2):
                             "guard_buffer_m": 0, "shared_xy_count": 0}
 
 
-def aggregate_labels(data, selected_position_ids, beams=range(7)):
-    """Parse labels only for selected positions; average linear powers, return dBm."""
-    selected = np.asarray(selected_position_ids, dtype=int)
-    lookup = {int(pid): j for j, pid in enumerate(selected)}
-    beams = list(beams)
-    total, count = np.zeros((len(selected), len(beams))), np.zeros((len(selected), len(beams)), dtype=int)
-    for row, pid in zip(data["rows"], data["position_ids"]):
-        if int(pid) not in lookup:
-            continue
-        j = lookup[int(pid)]
-        for k, beam in enumerate(beams):
-            value = number(row.get(f"SSB Beam {beam} RSRP(dBm)"))
-            if np.isfinite(value):
-                total[j, k] += 10**(value/10)
-                count[j, k] += 1
-    result = np.full(total.shape, np.nan)
-    valid = count > 0
-    result[valid] = 10*np.log10(total[valid]/count[valid])
-    return result
-
-
 def power_metrics(truth, prediction):
     truth, prediction = np.asarray(truth), np.asarray(prediction)
     if truth.shape != prediction.shape or not truth.size or not np.isfinite(truth).all() or not np.isfinite(prediction).all():
@@ -228,17 +172,6 @@ def location_metrics(truth, prediction):
     return {"queries": len(err), "mean_le_m": float(err.mean()),
             "rmse_le_m": float(np.sqrt(np.mean(err**2))),
             "median_le_m": float(np.median(err)), "p90_le_m": float(np.percentile(err,90))}
-
-
-def nearest(reference, query, k):
-    if not len(reference) or k < 1:
-        raise ValueError("Nonempty reference and positive k required")
-    ds, ids = [], []
-    for q in query:
-        d = np.linalg.norm(reference-q, axis=1)
-        idx = np.argsort(d, kind="stable")[:min(k,len(reference))]
-        ds.append(d[idx]); ids.append(idx)
-    return np.asarray(ds), np.asarray(ids)
 
 
 def flattened(cells):
@@ -258,36 +191,17 @@ def demo_header(data, task, method, run_id, split_id, metrics, seed):
             "truth_policy": truth_policies[task]}
 
 
-def add_scene_arguments(p):
-    source = p.add_mutually_exclusive_group(required=True)
-    source.add_argument("--data-dir", type=Path, help="Single scene directory, e.g. NR/002")
-    source.add_argument("--data-root", type=Path, help="Parent directory of NR scenes")
-    p.add_argument("--cell", action="append", help="Scene folder under --data-root. Repeat to select several.")
-
-
-def scene_directories(p, args):
-    if args.data_dir is not None:
-        if args.cell:
-            p.error("--cell requires --data-root")
-        directories = [args.data_dir]
-    elif not args.data_root.is_dir():
-        p.error(f"Missing scene root: {args.data_root}")
-    elif args.cell:
-        directories = [args.data_root / name for name in args.cell]
-    else:
-        directories = sorted(path.parent for path in args.data_root.glob("*/MR.csv"))
-    if not directories:
-        p.error("No MR.csv files found under the scene root")
-    for directory in directories:
-        if not (directory / "MR.csv").is_file():
-            p.error(f"Missing MR.csv in {directory}")
-    return directories
-
-
-def parser(description, *, channel=False):
+def parser(description, *, channel=False, radio_map=False):
     p = argparse.ArgumentParser(description=description)
     p.add_argument("--data-dir", type=Path, required=True,
                    help="NR scene directory containing MR.csv, ep.json and neighbor/")
+    if radio_map:
+        p.add_argument("--map-iterations", type=int, default=20000,
+                       help="RadSplatter optimization steps (use 5 for a smoke test)")
+        p.add_argument("--map-points", type=int, default=6000, help="Maximum candidate scatterer points")
+        p.add_argument("--map-gpu", type=int, default=0, help="CUDA index, or -1 for CPU")
+    if channel or radio_map:
+        p.add_argument("--map-las", type=Path, help="Aligned LAS file (default: <scene>/<scene>.las if present)")
     if channel:
         p.add_argument("--before-cell-dir", type=Path,
                        help="Round 1 for channel modeling (defaults to --data-dir)")

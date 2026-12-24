@@ -1,5 +1,9 @@
-# Tested on Python 3.10.6 (CPU)
+# Tested on Python 3.10.6 (CPU and CUDA, PyTorch build 2.10.0+cu128)
 numpy==2.2.6
 scipy==1.15.3
 scikit-learn==1.7.2
 pyproj==3.7.1
+pandas==2.3.3
+torch==2.10.0
+PyYAML==6.0.3
+laspy==2.7.0

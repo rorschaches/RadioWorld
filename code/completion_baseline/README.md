@@ -2,6 +2,8 @@
 
 [English](#english) · [安装与数据格式 / Setup and data](../../README.md#quick-start)
 
+[任务定义与独立脚本 / Task definition and standalone script](TASK.md)
+
 ## 中文
 
 隐藏一个已测波束或一个小区，用其余可见的 RSRP 估计缺失值。
@@ -12,6 +14,12 @@
 
 ```bash
 python code/completion_baseline/completion.py --data-dir NR/002 --output-dir example_results --demo-dir example_demo --seed 42
+```
+
+如果只想查看补全指标，可用下方独立脚本。它只读取 `MR.csv`，会保留缺少坐标但有有效信号的记录。上方导出程序和四任务入口要求完整 XYZ，因此两种入口的记录数可能不同。
+
+```bash
+python code/completion_baseline/rsrp_completion_mean_baseline.py --data-dir NR/002 --seed 42
 ```
 
 ### 评测方法
@@ -34,6 +42,12 @@ Run from the repository root after installing the dependencies. Replace `NR/002`
 
 ```bash
 python code/completion_baseline/completion.py --data-dir NR/002 --output-dir example_results --demo-dir example_demo --seed 42
+```
+
+For a metrics-only run, use the standalone script below. It reads just `MR.csv` and retains valid signals even when positions are missing. The export and four-task runners require complete XYZ, so the record counts may differ.
+
+```bash
+python code/completion_baseline/rsrp_completion_mean_baseline.py --data-dir NR/002 --seed 42
 ```
 
 ### Evaluation
